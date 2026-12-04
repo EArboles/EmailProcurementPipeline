@@ -1,0 +1,119 @@
+# ===== .NET build artifacts =====
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# ===== Visual Studio =====
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+
+# ===== Rider =====
+.idea/
+*.sln.iml
+
+# ===== VS Code =====
+.vscode/
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+
+# ===== Build results =====
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Oo]ut/
+*.dll
+*.exe
+*.pdb
+*.cache
+*.ilk
+*.meta
+*.obj
+*.iobj
+*.pch
+*.pdb
+*.ipdb
+*.pgc
+*.pgd
+*.rsp
+*.sbr
+*.tlb
+*.tli
+*.tlh
+*.tmp
+*.tmp_proj
+*.log
+*.vspscc
+*.vssscc
+.builds
+*.pidb
+*.svclog
+*.scc
+
+# ===== NuGet =====
+*.nupkg
+*.snupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+*.nuget.props
+*.nuget.targets
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# ===== Test results =====
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+*.VisualState.xml
+TestResult.xml
+nunit*.xml
+[Tt]est[Rr]esult*/
+coverage*.json
+coverage*.xml
+coverage*.info
+
+# ===== EF Core / migrations (local) =====
+# Раскомментируйте, если не хотите коммитить сгенерированные миграции
+# **/Migrations/
+
+# ===== Docker =====
+# Локальные override-файлы
+docker-compose.override.yml
+docker-compose.*.local.yml
+
+# ===== Секреты и локальная конфигурация =====
+.env
+.env.*
+!.env.example
+appsettings.local.json
+appsettings.*.local.json
+*.pfx
+*.p12
+secrets.json
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== AI / агенты (локальные) =====
+# Если не хотите коммитить локальные настройки агента
+# .codex/
+# .agents/
+# AGENTS.local.md
+
+# ===== Прочее =====
+*.swp
+*~
+*.orig
+*.rej
