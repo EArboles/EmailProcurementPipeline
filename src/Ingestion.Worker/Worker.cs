@@ -11,13 +11,12 @@ public class Worker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _logger.LogInformation("Ingestion.Worker запущен и готов к работе!");
+        
         while (!stoppingToken.IsCancellationRequested)
         {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Worker running at: {time}", DateTimeOffset.Now);
-            }
-            await Task.Delay(1000, stoppingToken);
+            _logger.LogInformation("Ждем новых писем... {time}", DateTimeOffset.Now);
+            await Task.Delay(5000, stoppingToken); // Ждем 5 секунд
         }
     }
 }
