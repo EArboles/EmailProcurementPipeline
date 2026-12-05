@@ -1,23 +1,18 @@
 namespace Storage.Worker;
 
-public class Worker : BackgroundService
+/// <summary>
+/// Фоновый сервис Storage.Worker. 
+/// В текущей реализации служит только для поддержания жизненного цикла приложения, 
+/// так как вся логика обработки сообщений выполняется в консьюмерах MassTransit.
+/// </summary>
+/// <param name="logger">Логгер (оставлен для будущих расширений).</param>
+public class Worker(ILogger<Worker> logger) : BackgroundService
 {
-    private readonly ILogger<Worker> _logger;
-
-    public Worker(ILogger<Worker> logger)
-    {
-        _logger = logger;
-    }
-
+    /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Worker running at: {time}", DateTimeOffset.Now);
-            }
-            await Task.Delay(1000, stoppingToken);
-        }
+        // Воркер просто "спит", пока приложение не будет остановлено.
+        // МассТранзит сам управляет обработкой очередей в фоне.
+        await Task.Delay(Timeout.Infinite, stoppingToken);
     }
 }

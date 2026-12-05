@@ -1,26 +1,49 @@
 using MassTransit;
+using Microsoft.EntityFrameworkCore;
 using Procurement.Shared.Messages;
+using Storage.Worker.Data;
+using Storage.Worker.Data.Entities;
 
 namespace Storage.Worker.Consumers;
 
 /// <summary>
 /// Обработчик (консьюмер) события <see cref="EmailReceived"/>.
-/// Вызывается автоматически, когда в очереди появляется новое сообщение.
+/// Выполняет идемпотентное сохранение метаданных письма в базу данных.
 /// </summary>
-/// <param name="logger">Логгер для записи событий.</param>
-public class EmailReceivedConsumer(ILogger<EmailReceivedConsumer> logger) : IConsumer<EmailReceived>
+/// <param name="logger">Логгер.</param>
+/// <param name="dbContext">Контекст базы данных.</param>
+public class EmailReceivedConsumer(ILogger<EmailReceivedConsumer> logger, StorageDbContext dbContext) : IConsumer<EmailReceived>
 {
-    private readonly ILogger<EmailReceivedConsumer> _logger = logger;
-
-    public Task Consume(ConsumeContext<EmailReceived> context)
+    /// <inheritdoc />
+    public async Task Consume(ConsumeContext<EmailReceived> context)
     {
         var message = context.Message;
         
-        _logger.LogInformation("!!! ПОЛУЧЕНО СООБЩЕНИЕ !!!");
-        _logger.LogInformation("ID: {MessageId}", message.MessageId);
-        _logger.LogInformation("От: {From}", message.From);
-        _logger.LogInformation("Тема: {Subject}", message.Subject);
-        
-        return Task.CompletedTask;
+        logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
+
+        // 1. Проверка идемпотентности: ищем письмо по MessageId
+        bool alreadyExists = await dbContext.Emails.AnyAsync(e => e.MessageId == message.MessageId, context.CancellationToken);
+
+        if (alreadyExists)
+        {
+            logger.LogWarning("Письмо {MessageId} уже было обработано ранее. Пропускаем.", message.MessageId);
+            return; // Выходим, чтобы не создавать дубликат
+        }
+
+        // 2. Если письма нет — сохраняем в БД
+        var emailEntity = new EmailEntity
+        {
+            MessageId = message.MessageId,
+            FromAddress = message.From,
+            Subject = message.Subject,
+            ReceivedAt = message.ReceivedAt,
+            Status = "Processed",
+            ProcessedAt = DateTime.UtcNow
+        };
+
+        dbContext.Emails.Add(emailEntity);
+        await dbContext.SaveChangesAsync(context.CancellationToken);
+
+        logger.LogInformation("Письмо {MessageId} успешно сохранено в базу данных!", message.MessageId);
     }
 }
