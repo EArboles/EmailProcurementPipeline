@@ -112,6 +112,7 @@ desktop.ini
 # .codex/
 # .agents/
 # AGENTS.local.md
+.clinerules/
 
 # ===== Прочее =====
 *.swp
