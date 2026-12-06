@@ -28,6 +28,9 @@ builder.Services.AddDbContext<StorageDbContext>(options =>
 builder.Services.Configure<StorageSettings>(builder.Configuration.GetSection("Storage"));
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 
+// Настройки почты: домен домашней почты используется для классификации писем (ТЗ §3.2.1, §3.2.2).
+builder.Services.Configure<MailSettings>(builder.Configuration.GetSection("Mail"));
+
 // Настройки и сервис парсинга PDF-документации (ТЗ §3.2.1, §6).
 builder.Services.Configure<PdfParsingSettings>(builder.Configuration.GetSection("PdfParsing"));
 builder.Services.AddScoped<IPdfParserService, PdfParserService>();

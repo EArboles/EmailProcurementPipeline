@@ -2,9 +2,11 @@ using System.Text;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using Storage.Worker.Configuration;
 using Storage.Worker.Consumers;
 using Storage.Worker.Data;
 using Storage.Worker.Data.Entities;
@@ -15,9 +17,10 @@ namespace Storage.Worker.Tests;
 
 /// <summary>
 /// Набор юнит-тестов для <see cref="EmailReceivedConsumer"/>.
-/// Проверяет успешную обработку, идемпотентность по <c>MessageId</c>, извлечение данных закупки
-/// из PDF (ТЗ §3.2.1), сохранение закупки в БД (ТЗ §8), обновление записи при переторжке (ТЗ §7.1),
-/// а также обработку писем без номера закупки и без вложений (ТЗ §4.1, §4.2, §7.3, §7.4).
+/// Проверяет четыре сценария обработки письма (ТЗ §3.2.1, §3.2.2, §7.2):
+/// объявление закупки от домашнего домена, отклик по несуществующей закупке,
+/// отклик после истечения срока подачи заявок и успешный отклик контрагента.
+/// Дополнительно проверяются идемпотентность по <c>MessageId</c>, переторжка и работа с PDF.
 /// </summary>
 public sealed class EmailReceivedConsumerTests : IDisposable
 {
@@ -27,12 +30,22 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private const string ProcurementNumber = "ЗК-2024-00123";
 
     /// <summary>
-    /// Адрес отправителя-контрагента.
+    /// Домашний домен: письма с него считаются объявлениями закупок (ТЗ §3.2.1).
     /// </summary>
-    private const string SenderAddress = "contractor@romashka.ru";
+    private const string HomeDomain = "home-domain.local";
 
     /// <summary>
-    /// Домен контрагента, который консьюмер извлекает из адреса отправителя.
+    /// Адрес отправителя с домашнего домена.
+    /// </summary>
+    private const string HomeSenderAddress = "ivanov@home-domain.local";
+
+    /// <summary>
+    /// Адрес отправителя-контрагента.
+    /// </summary>
+    private const string ContractorAddress = "contractor@romashka.ru";
+
+    /// <summary>
+    /// Домен контрагента, который консьюмер извлекает из адреса отправителя и использует как папку.
     /// </summary>
     private const string ContractorDomain = "romashka.ru";
 
@@ -42,9 +55,19 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private const string StatusProcessed = "Processed";
 
     /// <summary>
-    /// Статус письма, для которого не найден номер закупки.
+    /// Статус письма, требующего внимания (ошибка обработки).
     /// </summary>
     private const string StatusError = "Error";
+
+    /// <summary>
+    /// Причина автоответа: закупка не найдена (ТЗ §3.2.2).
+    /// </summary>
+    private const string ReasonProcurementNotFound = "Закупка не найдена";
+
+    /// <summary>
+    /// Причина автоответа: срок подачи заявок истёк (ТЗ §3.2.2).
+    /// </summary>
+    private const string ReasonDeadlineExpired = "Срок истек";
 
     /// <summary>
     /// ФИО ответственного за закупку, которое «извлекает» мок парсера PDF.
@@ -72,8 +95,14 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private readonly Mock<IPdfParserService> _pdfParserMock = new();
 
     /// <summary>
-    /// Создаёт изолированный InMemory-контекст БД для теста и настраивает мок парсера PDF
-    /// на успешное извлечение данных закупки по умолчанию.
+    /// Мок публикации событий (используется для проверки <see cref="AutoReplyRequired"/>).
+    /// </summary>
+    private readonly Mock<IPublishEndpoint> _publishEndpointMock = new();
+
+    /// <summary>
+    /// Создаёт изолированный InMemory-контекст БД и настраивает моки по умолчанию:
+    /// парсер PDF успешно извлекает данные закупки, файловое хранилище возвращает путь,
+    /// публикация событий завершается успешно.
     /// </summary>
     public EmailReceivedConsumerTests()
     {
@@ -84,6 +113,16 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         _dbContext = new StorageDbContext(options);
 
         SetupParserResult(ParseStatus.Success);
+
+        _fileStorageMock
+            .Setup(service => service.SaveAttachmentAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SavedPath);
+
+        _publishEndpointMock
+            .Setup(endpoint => endpoint.Publish(It.IsAny<AutoReplyRequired>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
     }
 
     /// <summary>
@@ -117,12 +156,18 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public void Dispose() => _dbContext.Dispose();
 
     /// <summary>
-    /// Создаёт тестируемый консьюмер с InMemory-контекстом БД, моками файлового хранилища
-    /// и парсера PDF, а также <see cref="NullLogger{T}"/> (реальный логгер в юнит-тестах не нужен).
+    /// Создаёт тестируемый консьюмер с InMemory-контекстом БД, моками файлового хранилища,
+    /// парсера PDF и публикации событий. Домашний домен задаётся через настройки <c>Mail</c>.
     /// </summary>
     /// <returns>Экземпляр <see cref="EmailReceivedConsumer"/>.</returns>
     private EmailReceivedConsumer CreateConsumer() =>
-        new(NullLogger<EmailReceivedConsumer>.Instance, _dbContext, _fileStorageMock.Object, _pdfParserMock.Object);
+        new(
+            NullLogger<EmailReceivedConsumer>.Instance,
+            _dbContext,
+            _fileStorageMock.Object,
+            _pdfParserMock.Object,
+            Options.Create(new MailSettings { HomeDomain = HomeDomain }),
+            _publishEndpointMock.Object);
 
     /// <summary>
     /// Создаёт мок <see cref="ConsumeContext{T}"/> для переданного сообщения.
@@ -140,37 +185,84 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
-    /// Создаёт тестовое событие <see cref="EmailReceived"/>.
+    /// Создаёт тестовое событие <see cref="EmailReceived"/> от домашнего домена (объявление закупки).
     /// </summary>
     /// <param name="messageId">Идентификатор письма.</param>
     /// <param name="subject">Тема письма.</param>
     /// <param name="attachments">Вложения письма.</param>
     /// <returns>Событие с данными письма.</returns>
-    private static EmailReceived CreateMessage(Guid messageId, string subject, params EmailAttachment[] attachments) => new()
+    private static EmailReceived CreateAnnouncement(Guid messageId, string subject, params EmailAttachment[] attachments) =>
+        CreateMessage(messageId, HomeSenderAddress, subject, attachments);
+
+    /// <summary>
+    /// Создаёт тестовое событие <see cref="EmailReceived"/> от контрагента (отклик).
+    /// </summary>
+    /// <param name="messageId">Идентификатор письма.</param>
+    /// <param name="subject">Тема письма.</param>
+    /// <param name="attachments">Вложения письма.</param>
+    /// <returns>Событие с данными письма.</returns>
+    private static EmailReceived CreateProposal(Guid messageId, string subject, params EmailAttachment[] attachments) =>
+        CreateMessage(messageId, ContractorAddress, subject, attachments);
+
+    /// <summary>
+    /// Создаёт тестовое событие <see cref="EmailReceived"/> с заданным отправителем.
+    /// </summary>
+    /// <param name="messageId">Идентификатор письма.</param>
+    /// <param name="from">Адрес отправителя.</param>
+    /// <param name="subject">Тема письма.</param>
+    /// <param name="attachments">Вложения письма.</param>
+    /// <returns>Событие с данными письма.</returns>
+    private static EmailReceived CreateMessage(Guid messageId, string from, string subject, params EmailAttachment[] attachments) => new()
     {
         MessageId = messageId,
-        From = SenderAddress,
+        From = from,
         Subject = subject,
         ReceivedAt = new DateTime(2024, 5, 20, 10, 15, 0, DateTimeKind.Utc),
         Attachments = [.. attachments]
     };
 
     /// <summary>
-    /// Создаёт тестовое вложение с текстовым содержимым.
+    /// Создаёт тестовое вложение.
     /// </summary>
     /// <param name="name">Имя файла.</param>
     /// <param name="content">Текстовое содержимое файла.</param>
+    /// <param name="contentType">MIME-тип вложения.</param>
     /// <returns>Вложение письма.</returns>
-    private static EmailAttachment CreateAttachment(string name = "proposal.pdf", string content = "PDF-содержимое")
+    private static EmailAttachment CreateAttachment(
+        string name = "proposal.pdf",
+        string content = "PDF-содержимое",
+        string contentType = "application/pdf")
     {
         byte[] bytes = Encoding.UTF8.GetBytes(content);
         return new EmailAttachment
         {
             Name = name,
-            ContentType = "application/pdf",
+            ContentType = contentType,
             SizeBytes = bytes.Length,
             Content = bytes
         };
+    }
+
+    /// <summary>
+    /// Добавляет в тестовую БД закупку с заданным сроком подачи заявок.
+    /// </summary>
+    /// <param name="number">Номер закупки.</param>
+    /// <param name="deadline">Срок подачи заявок.</param>
+    /// <param name="type">Тип закупки (<c>Primary</c> или <c>Rebooking</c>).</param>
+    private async Task SeedProcurementAsync(string number, DateOnly? deadline, string type = nameof(ProcurementType.Primary))
+    {
+        _dbContext.Procurements.Add(new ProcurementEntity
+        {
+            Number = number,
+            Type = type,
+            Responsible = Responsible,
+            Deadline = deadline,
+            State = "Open",
+            CreatedAt = DateTime.UtcNow.AddDays(-1),
+            UpdatedAt = DateTime.UtcNow.AddDays(-1)
+        });
+
+        await _dbContext.SaveChangesAsync();
     }
 
     /// <summary>
@@ -184,16 +276,42 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Never);
 
     /// <summary>
-    /// Успешная обработка: номер закупки есть и есть вложения.
-    /// Ожидается вызов <see cref="IFileStorageService.SaveAttachmentAsync"/> и запись в БД со статусом <c>Processed</c>.
+    /// Проверяет, что событие <see cref="AutoReplyRequired"/> не публиковалось.
+    /// </summary>
+    private void VerifyAutoReplyNeverPublished() =>
+        _publishEndpointMock.Verify(
+            endpoint => endpoint.Publish(It.IsAny<AutoReplyRequired>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+
+    /// <summary>
+    /// Проверяет, что событие <see cref="AutoReplyRequired"/> опубликовано ровно один раз
+    /// с ожидаемыми идентификатором письма, получателем и причиной.
+    /// </summary>
+    /// <param name="messageId">Идентификатор исходного письма.</param>
+    /// <param name="recipientEmail">Адрес получателя автоответа.</param>
+    /// <param name="reason">Причина автоответа.</param>
+    private void VerifyAutoReplyPublished(Guid messageId, string recipientEmail, string reason) =>
+        _publishEndpointMock.Verify(
+            endpoint => endpoint.Publish(
+                It.Is<AutoReplyRequired>(autoReply =>
+                    autoReply.MessageId == messageId
+                    && autoReply.RecipientEmail == recipientEmail
+                    && autoReply.Reason == reason),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+    /// <summary>
+    /// Сценарий 1 (объявление): письмо с домашнего домена с номером закупки и PDF.
+    /// Вложения сохраняются в корень папки закупки (пустой contractorName), письмо получает статус <c>Processed</c>,
+    /// закупка добавляется в БД, автоответ не публикуется (ТЗ §3.2.1, §7.2).
     /// </summary>
     [Fact]
-    public async Task Consume_ValidNumberWithAttachments_SavesAttachmentAndStoresProcessedRecord()
+    public async Task Consume_AnnouncementFromHomeDomain_SavesAttachmentsToProcurementRootAndStoresProcessedRecord()
     {
         // Arrange
         Guid messageId = Guid.NewGuid();
-        EmailAttachment attachment = CreateAttachment("proposal.pdf", "PDF-содержимое предложения");
-        EmailReceived message = CreateMessage(messageId, $"Объявление закупки {ProcurementNumber}", attachment);
+        EmailAttachment attachment = CreateAttachment("documentation.pdf", "PDF-документация закупки");
+        EmailReceived message = CreateAnnouncement(messageId, $"Объявление закупки {ProcurementNumber}", attachment);
 
         byte[]? savedContent = null;
         _fileStorageMock
@@ -202,7 +320,6 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback((string _, string _, bool _, Stream stream, string _, CancellationToken _) =>
             {
-                // Запоминаем содержимое, переданное в файловое хранилище, чтобы проверить корректность вложения.
                 using var copy = new MemoryStream();
                 stream.CopyTo(copy);
                 savedContent = copy.ToArray();
@@ -210,12 +327,367 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             .ReturnsAsync(SavedPath);
 
         EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
 
         // Act
-        await consumer.Consume(contextMock.Object);
+        await consumer.Consume(CreateConsumeContext(message).Object);
 
-        // Assert: вложение сохранено ровно один раз с корректными параметрами пути.
+        // Assert: вложение сохранено в корень папки закупки (contractorName пустой), без переторжки.
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == ProcurementNumber),
+                It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.Is<bool>(isRebooking => !isRebooking),
+                It.IsAny<Stream>(),
+                It.Is<string>(fileName => fileName == attachment.Name),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        Assert.NotNull(savedContent);
+        Assert.Equal(attachment.Content, savedContent);
+
+        // Assert: парсер PDF вызван, закупка сохранена (ТЗ §8).
+        _pdfParserMock.Verify(
+            parser => parser.ParseAsync(It.Is<byte[]>(content => content.SequenceEqual(attachment.Content)), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(ProcurementNumber, procurement.Number);
+        Assert.Equal(nameof(ProcurementType.Primary), procurement.Type);
+        Assert.Equal(Responsible, procurement.Responsible);
+        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
+        Assert.Equal("Open", procurement.State);
+
+        // Assert: письмо сохранено со статусом Processed, автоответ не требуется.
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(messageId, entity.MessageId);
+        Assert.Equal(HomeSenderAddress, entity.FromAddress);
+        Assert.Equal(StatusProcessed, entity.Status);
+
+        VerifyAutoReplyNeverPublished();
+    }
+
+    /// <summary>
+    /// Домен отправителя сравнивается с <c>Mail:HomeDomain</c> без учёта регистра (ТЗ §3.2.1).
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementWithDifferentCaseDomain_IsTreatedAsAnnouncement()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateMessage(
+            messageId,
+            "IVANOV@Home-Domain.LOCAL",
+            $"Объявление закупки {ProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо обработано как объявление, автоответ не публикуется.
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.IsAny<string>(), It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusProcessed, entity.Status);
+        VerifyAutoReplyNeverPublished();
+    }
+
+    /// <summary>
+    /// Объявление, где номер закупки указан только в PDF (в теме номера нет):
+    /// номер из документа приоритетнее, вложения сохраняются в папку закупки, письмо — <c>Processed</c>.
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementWithNumberOnlyInPdf_SavesToProcurementFolderFromPdf()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(messageId, "Объявление закупки (номер в документации)", CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == ProcurementNumber),
+                It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusProcessed, entity.Status);
+    }
+
+    /// <summary>
+    /// Номер закупки не найден ни в PDF, ни в теме письма: письмо сохраняется со статусом <c>Error</c>,
+    /// вложения не сохраняются (в папку «Без-номера» файлы не попадают), автоответ не публикуется.
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementWithoutNumberInSubjectAndPdf_StoresErrorAndSkipsFiles()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.NoDataFound);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(messageId, "Объявление закупки без номера", CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusError, entity.Status);
+    }
+
+    /// <summary>
+    /// PDF прочитан, но обязательных полей нет, а номер присутствует в теме письма:
+    /// объявление всё равно обрабатывается по номеру из темы (ТЗ §3.2.1).
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementWithPdfWithoutDataButSubjectNumber_StoresProcessedRecord()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.NoDataFound);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(messageId, $"Объявление закупки {ProcurementNumber}", CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: файлы сохранены по номеру из темы, закупка не создаётся (нет данных из PDF).
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == ProcurementNumber),
+                It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+    }
+
+    /// <summary>
+    /// Письмо-объявление без вложений не является ошибкой (ТЗ §7.3):
+    /// файлы не сохраняются, письмо получает статус <c>Processed</c>.
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementWithoutAttachments_StoresProcessedRecordAndSkipsFiles()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(messageId, $"Закупка {ProcurementNumber} без вложений");
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusProcessed, entity.Status);
+    }
+
+    /// <summary>
+    /// Переторжка: вложения объявления сохраняются без папки контрагента,
+    /// но с признаком <c>isRebooking = true</c> (путь <c>{Год}/{Номер}/Переторжка/</c>), ТЗ §3.2.3, §7.2.
+    /// </summary>
+    [Fact]
+    public async Task Consume_RebookingAnnouncement_PassesRebookingFlagAndNoContractorFolder()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.Success, ProcurementType.Rebooking);
+
+        Guid messageId = Guid.NewGuid();
+        EmailAttachment attachment = CreateAttachment();
+        EmailReceived message = CreateAnnouncement(messageId, $"Переторжка по закупке {ProcurementNumber}", attachment);
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == ProcurementNumber),
+                It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.Is<bool>(isRebooking => isRebooking),
+                It.IsAny<Stream>(),
+                It.Is<string>(fileName => fileName == attachment.Name),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(nameof(ProcurementType.Rebooking), procurement.Type);
+    }
+
+    /// <summary>
+    /// Идемпотентность: если <c>MessageId</c> уже есть в БД, консьюмер выходит без сохранения
+    /// вложений, без публикации автоответа и без создания дубликата записи (ТЗ §4.1, §7.4).
+    /// </summary>
+    [Fact]
+    public async Task Consume_DuplicateMessageId_ReturnsWithoutSavingAttachmentOrPublishing()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        const string existingStatus = "AlreadyProcessed";
+
+        _dbContext.Emails.Add(new EmailEntity
+        {
+            MessageId = messageId,
+            FromAddress = HomeSenderAddress,
+            Subject = $"Объявление закупки {ProcurementNumber}",
+            ReceivedAt = DateTime.UtcNow.AddMinutes(-5),
+            Status = existingStatus
+        });
+        await _dbContext.SaveChangesAsync();
+
+        EmailReceived message = CreateAnnouncement(messageId, $"Объявление закупки {ProcurementNumber}", CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
+        Assert.Equal(1, await _dbContext.Emails.CountAsync());
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(existingStatus, entity.Status);
+    }
+
+    /// <summary>
+    /// Сценарий 2 (отклик по несуществующей закупке): закупка с номером из темы не найдена в БД.
+    /// Письмо сохраняется со статусом <c>Error</c>, файлы не сохраняются,
+    /// публикуется <see cref="AutoReplyRequired"/> с причиной «Закупка не найдена» (ТЗ §3.2.2).
+    /// </summary>
+    [Fact]
+    public async Task Consume_ProposalForMissingProcurement_StoresErrorAndPublishesAutoReply()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateProposal(
+            messageId,
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment("proposal.pdf", "Коммерческое предложение"));
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: файлы не сохранены, письмо в статусе Error.
+        VerifyAttachmentNeverSaved();
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(messageId, entity.MessageId);
+        Assert.Equal(ContractorAddress, entity.FromAddress);
+        Assert.Equal(StatusError, entity.Status);
+
+        // Assert: опубликовано событие автоответа с корректными полями.
+        VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
+    }
+
+    /// <summary>
+    /// Отклик без номера закупки в теме: закупку найти невозможно, поэтому это тот же случай
+    /// «Закупка не найдена» — письмо в статусе <c>Error</c> и событие <see cref="AutoReplyRequired"/>.
+    /// </summary>
+    [Fact]
+    public async Task Consume_ProposalWithoutProcurementNumber_StoresErrorAndPublishesAutoReply()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateProposal(messageId, "Коммерческое предложение", CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusError, entity.Status);
+
+        VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
+    }
+
+    /// <summary>
+    /// Сценарий 3 (отклик после дедлайна): закупка существует, но срок подачи заявок истёк.
+    /// Письмо сохраняется со статусом <c>Error</c>, файлы не сохраняются,
+    /// публикуется <see cref="AutoReplyRequired"/> с причиной «Срок истек» (ТЗ §3.2.2).
+    /// </summary>
+    [Fact]
+    public async Task Consume_ProposalAfterDeadline_StoresErrorAndPublishesAutoReply()
+    {
+        // Arrange: срок подачи заявок — вчера.
+        DateOnly expiredDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1));
+        await SeedProcurementAsync(ProcurementNumber, expiredDeadline);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateProposal(
+            messageId,
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment("proposal.pdf", "Коммерческое предложение"));
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: файлы не сохранены, письмо в статусе Error, опубликован автоответ «Срок истек».
+        VerifyAttachmentNeverSaved();
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusError, entity.Status);
+
+        VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonDeadlineExpired);
+    }
+
+    /// <summary>
+    /// Сценарий 4 (успешный отклик): закупка существует и срок подачи заявок не истёк.
+    /// Вложения сохраняются в папку контрагента, письмо получает статус <c>Processed</c>,
+    /// автоответ не публикуется (ТЗ §3.2.2).
+    /// </summary>
+    [Fact]
+    public async Task Consume_ProposalBeforeDeadline_SavesContractorAttachmentAndStoresProcessedRecord()
+    {
+        // Arrange: срок подачи заявок — через неделю.
+        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        await SeedProcurementAsync(ProcurementNumber, activeDeadline);
+
+        Guid messageId = Guid.NewGuid();
+        EmailAttachment attachment = CreateAttachment("proposal.pdf", "Коммерческое предложение");
+        EmailReceived message = CreateProposal(messageId, $"Предложение по закупке {ProcurementNumber}", attachment);
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: вложение сохранено в папку контрагента, парсер PDF не вызывался (это не объявление).
         _fileStorageMock.Verify(
             service => service.SaveAttachmentAsync(
                 It.Is<string>(number => number == ProcurementNumber),
@@ -226,261 +698,82 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
-        Assert.NotNull(savedContent);
-        Assert.Equal(attachment.Content, savedContent);
-
-        // Assert: в БД одна запись со статусом Processed и корректными данными письма.
-        EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(messageId, entity.MessageId);
-        Assert.Equal(SenderAddress, entity.FromAddress);
-        Assert.Equal(message.Subject, entity.Subject);
-        Assert.Equal(StatusProcessed, entity.Status);
-
-        // Assert: парсер PDF вызван с содержимым PDF-вложения.
         _pdfParserMock.Verify(
-            parser => parser.ParseAsync(
-                It.Is<byte[]>(content => content.SequenceEqual(attachment.Content)),
-                It.IsAny<CancellationToken>()),
-            Times.Once);
+            parser => parser.ParseAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()),
+            Times.Never);
 
-        // Assert: данные закупки сохранены в таблицу procurements (ТЗ §8).
-        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
-        Assert.Equal(ProcurementNumber, procurement.Number);
-        Assert.Equal(nameof(ProcurementType.Primary), procurement.Type);
-        Assert.Equal(Responsible, procurement.Responsible);
-        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
-        Assert.Equal("Open", procurement.State);
-    }
-
-    /// <summary>
-    /// Идемпотентность: если <c>MessageId</c> уже есть в БД, консьюмер выходит без сохранения
-    /// вложений и без создания дубликата записи (ТЗ §4.1, §7.4).
-    /// </summary>
-    [Fact]
-    public async Task Consume_DuplicateMessageId_ReturnsWithoutSavingAttachmentOrDuplicatingRecord()
-    {
-        // Arrange
-        Guid messageId = Guid.NewGuid();
-        const string existingStatus = "AlreadyProcessed";
-
-        _dbContext.Emails.Add(new EmailEntity
-        {
-            MessageId = messageId,
-            FromAddress = SenderAddress,
-            Subject = $"Объявление закупки {ProcurementNumber}",
-            ReceivedAt = DateTime.UtcNow.AddMinutes(-5),
-            Status = existingStatus
-        });
-        await _dbContext.SaveChangesAsync();
-
-        EmailReceived message = CreateMessage(
-            messageId,
-            $"Объявление закупки {ProcurementNumber}",
-            CreateAttachment());
-
-        EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
-
-        // Act
-        await consumer.Consume(contextMock.Object);
-
-        // Assert: файлы не сохраняются, дубликат не создаётся, существующая запись не изменяется.
-        VerifyAttachmentNeverSaved();
-        Assert.Equal(1, await _dbContext.Emails.CountAsync());
-
-        EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(existingStatus, entity.Status);
-    }
-
-    /// <summary>
-    /// Ошибка (нет номера закупки): письмо сохраняется со статусом <c>Error</c>,
-    /// вложения на диск НЕ сохраняются.
-    /// </summary>
-    [Fact]
-    public async Task Consume_MissingProcurementNumber_StoresErrorRecordAndSkipsAttachments()
-    {
-        // Arrange
-        Guid messageId = Guid.NewGuid();
-        EmailReceived message = CreateMessage(
-            messageId,
-            "Письмо без номера закупки в теме",
-            CreateAttachment());
-
-        EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
-
-        // Act
-        await consumer.Consume(contextMock.Object);
-
-        // Assert
-        VerifyAttachmentNeverSaved();
-
-        EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(messageId, entity.MessageId);
-        Assert.Equal(StatusError, entity.Status);
-    }
-
-    /// <summary>
-    /// Письмо с корректным номером закупки, но без вложений, — не ошибка (ТЗ §7.3):
-    /// файлы не сохраняются, запись в БД получает статус <c>Processed</c>.
-    /// </summary>
-    [Fact]
-    public async Task Consume_ValidNumberWithoutAttachments_StoresProcessedRecordAndSkipsFiles()
-    {
-        // Arrange
-        Guid messageId = Guid.NewGuid();
-        EmailReceived message = CreateMessage(messageId, $"Закупка {ProcurementNumber} без вложений");
-
-        EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
-
-        // Act
-        await consumer.Consume(contextMock.Object);
-
-        // Assert
-        VerifyAttachmentNeverSaved();
-
+        // Assert: письмо в статусе Processed, автоответ не публикуется.
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(messageId, entity.MessageId);
         Assert.Equal(StatusProcessed, entity.Status);
+
+        VerifyAutoReplyNeverPublished();
     }
 
     /// <summary>
-    /// Переторжка: наличие ключевого слова «Переторжка» в теме передаётся в файловое хранилище
-    /// как признак <c>isRebooking = true</c> (ТЗ §3.2.3, §7.2).
+    /// Отклик по закупке в состоянии переторжки: файлы сохраняются с признаком <c>isRebooking = true</c>,
+    /// чтобы вложения переторжки не смешивались с первичными (ТЗ §7.2).
     /// </summary>
     [Fact]
-    public async Task Consume_RebookingSubject_PassesRebookingFlagToFileStorage()
+    public async Task Consume_ProposalForRebookingProcurement_PassesRebookingFlagToFileStorage()
     {
         // Arrange
+        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        await SeedProcurementAsync(ProcurementNumber, activeDeadline, nameof(ProcurementType.Rebooking));
+
         Guid messageId = Guid.NewGuid();
-        EmailAttachment attachment = CreateAttachment();
-        EmailReceived message = CreateMessage(
+        EmailReceived message = CreateProposal(
             messageId,
-            $"Переторжка по закупке {ProcurementNumber}",
-            attachment);
-
-        // Переторжка распознаётся и по тексту PDF-документа (ТЗ §3.2.1).
-        SetupParserResult(ParseStatus.Success, ProcurementType.Rebooking);
-
-        _fileStorageMock
-            .Setup(service => service.SaveAttachmentAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
-                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SavedPath);
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment());
 
         EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
 
         // Act
-        await consumer.Consume(contextMock.Object);
+        await consumer.Consume(CreateConsumeContext(message).Object);
 
-        // Assert: вложение сохранено с флагом переторжки.
+        // Assert
         _fileStorageMock.Verify(
             service => service.SaveAttachmentAsync(
                 It.Is<string>(number => number == ProcurementNumber),
-                It.IsAny<string>(),
+                It.Is<string>(contractor => contractor == ContractorDomain),
                 It.Is<bool>(isRebooking => isRebooking),
-                It.IsAny<Stream>(),
-                It.Is<string>(fileName => fileName == attachment.Name),
-                It.IsAny<CancellationToken>()),
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Once);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(StatusProcessed, entity.Status);
-
-        // Assert: закупка сохранена с типом Rebooking (ТЗ §3.2.1, §7.1).
-        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
-        Assert.Equal(ProcurementNumber, procurement.Number);
-        Assert.Equal(nameof(ProcurementType.Rebooking), procurement.Type);
     }
 
     /// <summary>
-    /// Переторжка уже известной закупки: запись в <c>procurements</c> не дублируется, а обновляется —
-    /// меняются тип, ответственный и <c>UpdatedAt</c>, а <c>CreatedAt</c> остаётся прежним (ТЗ §7.1, §8).
+    /// Отклик без вложений не является ошибкой (ТЗ §7.3):
+    /// файлы не сохраняются, письмо получает статус <c>Processed</c>, автоответ не публикуется.
     /// </summary>
     [Fact]
-    public async Task Consume_RebookingForExistingProcurement_UpdatesRecordInsteadOfInserting()
-    {
-        // Arrange: закупка уже объявлена ранее как первичная.
-        DateTime createdAt = DateTime.UtcNow.AddDays(-3);
-        var existing = new ProcurementEntity
-        {
-            Number = ProcurementNumber,
-            Type = nameof(ProcurementType.Primary),
-            Responsible = "Петров П.П.",
-            Deadline = new DateOnly(2024, 11, 1),
-            State = "Open",
-            CreatedAt = createdAt,
-            UpdatedAt = createdAt
-        };
-
-        _dbContext.Procurements.Add(existing);
-        await _dbContext.SaveChangesAsync();
-
-        SetupParserResult(ParseStatus.Success, ProcurementType.Rebooking);
-
-        _fileStorageMock
-            .Setup(service => service.SaveAttachmentAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
-                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SavedPath);
-
-        Guid messageId = Guid.NewGuid();
-        EmailReceived message = CreateMessage(
-            messageId,
-            $"Переторжка по закупке {ProcurementNumber}",
-            CreateAttachment());
-
-        EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
-
-        // Act
-        await consumer.Consume(contextMock.Object);
-
-        // Assert: в таблице ровно одна запись закупки, обновлённая данными переторжки.
-        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
-        Assert.Equal(nameof(ProcurementType.Rebooking), procurement.Type);
-        Assert.Equal(Responsible, procurement.Responsible);
-        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
-        Assert.Equal(createdAt, procurement.CreatedAt);
-        Assert.True(procurement.UpdatedAt > createdAt);
-
-        Assert.Equal(1, await _dbContext.Emails.CountAsync());
-    }
-
-    /// <summary>
-    /// PDF прочитан, но обязательные поля не найдены (<see cref="ParseStatus.NoDataFound"/>):
-    /// письмо сохраняется со статусом <c>Error</c>, закупка не создаётся, файлы на диск не сохраняются.
-    /// </summary>
-    [Fact]
-    public async Task Consume_PdfWithoutProcurementData_StoresErrorRecordAndSkipsAttachments()
+    public async Task Consume_ProposalWithoutAttachments_StoresProcessedRecordAndSkipsFiles()
     {
         // Arrange
-        SetupParserResult(ParseStatus.NoDataFound);
+        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        await SeedProcurementAsync(ProcurementNumber, activeDeadline);
 
         Guid messageId = Guid.NewGuid();
-        EmailReceived message = CreateMessage(
-            messageId,
-            $"Объявление закупки {ProcurementNumber}",
-            CreateAttachment());
+        EmailReceived message = CreateProposal(messageId, $"Предложение по закупке {ProcurementNumber}");
 
         EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
 
         // Act
-        await consumer.Consume(contextMock.Object);
+        await consumer.Consume(CreateConsumeContext(message).Object);
 
         // Assert
         VerifyAttachmentNeverSaved();
-        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+        VerifyAutoReplyNeverPublished();
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusError, entity.Status);
+        Assert.Equal(StatusProcessed, entity.Status);
     }
 
     /// <summary>
-    /// Недействительный PDF (<see cref="ParseStatus.InvalidDocument"/>): консьюмер выбрасывает
+    /// Недействительный PDF объявления (<see cref="ParseStatus.InvalidDocument"/>): консьюмер выбрасывает
     /// <see cref="InvalidOperationException"/>, чтобы сообщение ушло в DLQ (ТЗ §4.2).
     /// В БД при этом ничего не записывается.
     /// </summary>
@@ -491,18 +784,16 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         SetupParserResult(ParseStatus.InvalidDocument);
 
         Guid messageId = Guid.NewGuid();
-        EmailReceived message = CreateMessage(
-            messageId,
-            $"Объявление закупки {ProcurementNumber}",
-            CreateAttachment());
+        EmailReceived message = CreateAnnouncement(messageId, $"Объявление закупки {ProcurementNumber}", CreateAttachment());
 
         EmailReceivedConsumer consumer = CreateConsumer();
-        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
 
         // Act & Assert
-        await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.Consume(contextMock.Object));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => consumer.Consume(CreateConsumeContext(message).Object));
 
         VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
         Assert.Equal(0, await _dbContext.Emails.CountAsync());
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
     }

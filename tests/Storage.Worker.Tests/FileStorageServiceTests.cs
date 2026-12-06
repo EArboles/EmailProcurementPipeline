@@ -218,4 +218,125 @@ public sealed class FileStorageServiceTests : IDisposable
         Assert.True(Directory.Exists(expectedDirectory), "Вложенные каталоги должны быть созданы.");
         Assert.True(File.Exists(actualPath));
     }
+    /// <summary>
+    /// Объявление закупки: пустой contractorName означает сохранение в корень папки закупки
+    /// без подкаталога контрагента — {Год}/{Номер}/имя_файла (ТЗ §3.2.1).
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task SaveAttachmentAsync_EmptyContractorName_SavesToProcurementRootFolder(string contractorName)
+    {
+        // Arrange
+        const string procurementNumber = "ЗК-2024-00123";
+        const string fileName = "documentation.pdf";
+        var expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, fileName);
+
+        // Act
+        await using var stream = CreateStream();
+        string actualPath = await _service.SaveAttachmentAsync(
+            procurementNumber, contractorName, isRebooking: false, stream, fileName);
+
+        // Assert
+        Assert.Equal(expectedPath, actualPath);
+        Assert.True(File.Exists(actualPath));
+    }
+
+    /// <summary>
+    /// Переторжка без контрагента: путь {Год}/{Номер}/Переторжка/имя_файла (ТЗ §3.2.3, §7.2).
+    /// </summary>
+    [Fact]
+    public async Task SaveAttachmentAsync_RebookingWithEmptyContractorName_SavesToRebookingFolder()
+    {
+        // Arrange
+        const string procurementNumber = "ЗК-2024-00123";
+        const string fileName = "documentation.pdf";
+        var expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, "Переторжка", fileName);
+
+        // Act
+        await using var stream = CreateStream();
+        string actualPath = await _service.SaveAttachmentAsync(
+            procurementNumber, string.Empty, isRebooking: true, stream, fileName);
+
+        // Assert
+        Assert.Equal(expectedPath, actualPath);
+        Assert.True(File.Exists(actualPath));
+    }
+
+    /// <summary>
+    /// Файл с тем же именем и другим содержимым не перезаписывается:
+    /// новая версия сохраняется с суффиксом «(1)», обе версии остаются на диске.
+    /// </summary>
+    [Fact]
+    public async Task SaveAttachmentAsync_ExistingFileNameWithDifferentContent_AddsSuffixAndKeepsBothVersions()
+    {
+        // Arrange
+        const string procurementNumber = "ЗК-2024-00123";
+        const string contractorName = "ООО Ромашка";
+        const string fileName = "proposal.pdf";
+        const string firstContent = "первая версия документа";
+        const string secondContent = "вторая версия документа";
+
+        string directory = Path.Combine(_rootPath, "2024", procurementNumber, contractorName);
+        var expectedSecondPath = Path.Combine(directory, "proposal (1).pdf");
+
+        // Act
+        await using (var firstStream = CreateStream(firstContent))
+        {
+            await _service.SaveAttachmentAsync(
+                procurementNumber, contractorName, isRebooking: false, firstStream, fileName);
+        }
+
+        string actualSecondPath;
+        await using (var secondStream = CreateStream(secondContent))
+        {
+            actualSecondPath = await _service.SaveAttachmentAsync(
+                procurementNumber, contractorName, isRebooking: false, secondStream, fileName);
+        }
+
+        // Assert: первая версия не потеряна, вторая сохранена под уникальным именем.
+        Assert.Equal(expectedSecondPath, actualSecondPath);
+        Assert.Equal(firstContent, await File.ReadAllTextAsync(Path.Combine(directory, fileName)));
+        Assert.Equal(secondContent, await File.ReadAllTextAsync(actualSecondPath));
+        Assert.Equal(2, Directory.GetFiles(directory).Length);
+    }
+
+    /// <summary>
+    /// Повторное сохранение того же содержимого (идемпотентная повторная доставка письма)
+    /// не создаёт новый файл: возвращается путь к уже сохранённому файлу.
+    /// </summary>
+    [Fact]
+    public async Task SaveAttachmentAsync_ExistingFileWithSameContent_ReturnsExistingPathWithoutDuplicate()
+    {
+        // Arrange
+        const string procurementNumber = "ЗК-2024-00123";
+        const string contractorName = "ООО Ромашка";
+        const string fileName = "proposal.pdf";
+        const string content = "одинаковое содержимое";
+
+        string directory = Path.Combine(_rootPath, "2024", procurementNumber, contractorName);
+        var expectedPath = Path.Combine(directory, fileName);
+
+        // Act
+        string firstPath;
+        await using (var firstStream = CreateStream(content))
+        {
+            firstPath = await _service.SaveAttachmentAsync(
+                procurementNumber, contractorName, isRebooking: false, firstStream, fileName);
+        }
+
+        string secondPath;
+        await using (var secondStream = CreateStream(content))
+        {
+            secondPath = await _service.SaveAttachmentAsync(
+                procurementNumber, contractorName, isRebooking: false, secondStream, fileName);
+        }
+
+        // Assert: путь тот же, дубликата нет.
+        Assert.Equal(expectedPath, firstPath);
+        Assert.Equal(firstPath, secondPath);
+        Assert.Single(Directory.GetFiles(directory));
+        Assert.Equal(content, await File.ReadAllTextAsync(firstPath));
+    }
+
 }

@@ -1,8 +1,10 @@
 using System.Text.RegularExpressions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using Storage.Worker.Configuration;
 using Storage.Worker.Data;
 using Storage.Worker.Data.Entities;
 using Storage.Worker.Models;
@@ -12,19 +14,27 @@ namespace Storage.Worker.Consumers;
 
 /// <summary>
 /// Обработчик (консьюмер) события <see cref="EmailReceived"/>.
-/// Выполняет идемпотентное сохранение метаданных письма в базу данных, извлекает данные о закупке
-/// из PDF-вложения через <see cref="IPdfParserService"/> (ТЗ §3.2.1), ведёт запись закупки
-/// в таблице <c>procurements</c> (ТЗ §8) и сохраняет вложения на диск через <see cref="IFileStorageService"/>.
+/// Классифицирует письмо по домену отправителя (ТЗ §3.2.1, §3.2.2):
+/// <list type="bullet">
+/// <item>письмо с домашнего домена — объявление закупки: извлекает данные из PDF, ведёт запись
+/// в таблице <c>procurements</c> и сохраняет вложения в корень папки закупки;</item>
+/// <item>письмо контрагента — отклик: проверяет существование закупки и срок подачи заявок,
+/// при нарушении публикует <see cref="AutoReplyRequired"/> и файлы не сохраняет.</item>
+/// </list>
 /// </summary>
 /// <param name="logger">Логгер.</param>
 /// <param name="dbContext">Контекст базы данных.</param>
 /// <param name="fileStorageService">Сервис сохранения вложений в файловое хранилище.</param>
 /// <param name="pdfParser">Сервис извлечения данных о закупке из PDF-документации.</param>
+/// <param name="mailOptions">Настройки почты (домен домашней почты).</param>
+/// <param name="publishEndpoint">Публикация событий (например, <see cref="AutoReplyRequired"/>).</param>
 public partial class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     StorageDbContext dbContext,
     IFileStorageService fileStorageService,
-    IPdfParserService pdfParser) : IConsumer<EmailReceived>
+    IPdfParserService pdfParser,
+    IOptions<MailSettings> mailOptions,
+    IPublishEndpoint publishEndpoint) : IConsumer<EmailReceived>
 {
     /// <summary>
     /// Ключевое слово, по наличию которого в теме письма определяется переторжка (ТЗ §3.2.3, §7.1).
@@ -37,12 +47,12 @@ public partial class EmailReceivedConsumer(
     private const string DefaultProcurementNumber = "Без-номера";
 
     /// <summary>
-    /// Статус письма, успешно обработанного (номер закупки найден).
+    /// Статус письма, успешно обработанного.
     /// </summary>
     private const string StatusProcessed = "Processed";
 
     /// <summary>
-    /// Статус письма, требующего внимания (например, не найден номер закупки или данные в PDF).
+    /// Статус письма, требующего внимания (номер закупки не найден, закупка не найдена, срок истёк и т.п.).
     /// </summary>
     private const string StatusError = "Error";
 
@@ -61,54 +71,74 @@ public partial class EmailReceivedConsumer(
     /// </summary>
     private const string PdfExtension = ".pdf";
 
+    /// <summary>
+    /// Причина автоответа: закупка с указанным номером не найдена в БД (ТЗ §3.2.2).
+    /// </summary>
+    private const string ReasonProcurementNotFound = "Закупка не найдена";
+
+    /// <summary>
+    /// Причина автоответа: срок подачи заявок по закупке истёк (ТЗ §3.2.2).
+    /// </summary>
+    private const string ReasonDeadlineExpired = "Срок истек";
+
     /// <inheritdoc />
     /// <remarks>
-    /// Порядок операций важен для отказоустойчивости: сначала проверяется идемпотентность,
-    /// затем извлекается номер закупки и разбирается PDF, затем вложения сохраняются на диск и только
-    /// после этого выполняется запись в БД (письмо и закупка коммитятся одной транзакцией).
+    /// Порядок операций важен для отказоустойчивости: сначала проверяется идемпотентность по <c>MessageId</c>
+    /// (ТЗ §4.1, §7.4), затем письмо классифицируется по домену отправителя.
     /// Ошибки сохранения файлов НЕ перехватываются — они всплывают наверх,
     /// чтобы MassTransit выполнил retry, а при исчерпании попыток сообщение ушло в DLQ (ТЗ §4.2).
     /// </remarks>
     public async Task Consume(ConsumeContext<EmailReceived> context)
     {
-        var message = context.Message;
+        EmailReceived message = context.Message;
 
         logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
 
         // 1. Проверка идемпотентности: ищем письмо по MessageId (ТЗ §4.1, §7.4).
-        //    Проверка выполняется ДО сохранения файлов и записи в БД, а не после.
+        //    Проверка выполняется ДО сохранения файлов и записи в БД, поэтому повторная доставка
+        //    того же письма не создаёт ни новых файлов, ни дубликатов записей.
         bool alreadyExists = await dbContext.Emails.AnyAsync(e => e.MessageId == message.MessageId, context.CancellationToken);
 
         if (alreadyExists)
         {
             logger.LogWarning("Письмо {MessageId} уже было обработано ранее. Пропускаем.", message.MessageId);
-            return; // Выходим, чтобы не создавать дубликат
-        }
-
-        // 2. Извлекаем номер закупки из темы письма (ТЗ §6). От него зависит итоговый
-        //    статус письма и путь сохранения вложений (ТЗ §3.2.2).
-        string procurementNumber = ExtractProcurementNumber(message.Subject);
-        bool hasProcurementNumber = procurementNumber != DefaultProcurementNumber;
-
-        // 3. Если номер закупки не найден — сохраняем письмо в БД со статусом Error и выходим.
-        //    Вложения без номера закупки на диск НЕ сохраняются (некуда их положить).
-        //    В будущем здесь будет отправка автоответа отправителю.
-        if (!hasProcurementNumber)
-        {
-            dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
-            await dbContext.SaveChangesAsync(context.CancellationToken);
-
-            logger.LogWarning(
-                "В письме {MessageId} не найден номер закупки. Письмо сохранено со статусом {Status}, вложения не сохраняются. Требуется автоответ отправителю.",
-                message.MessageId, StatusError);
-
             return;
         }
 
-        // 4. Ищем PDF-вложение с документацией закупки. Пока признаком письма от домашнего домена
-        //    считается наличие номера закупки в теме (ТЗ §3.2.1); проверка домена — в следующей итерации.
+        // 2. Определяем тип письма по домену отправителя (ТЗ §3.2.1, §3.2.2).
+        string senderDomain = ExtractDomain(message.From);
+        bool isHomeDomain = IsHomeDomain(senderDomain);
+
+        logger.LogInformation(
+            "Письмо {MessageId} получено от домена {SenderDomain}. Тип письма: {EmailKind}.",
+            message.MessageId, senderDomain, isHomeDomain ? "Объявление (домашний домен)" : "Отклик (контрагент)");
+
+        if (isHomeDomain)
+        {
+            await ProcessAnnouncementAsync(context, message);
+            return;
+        }
+
+        await ProcessProposalAsync(context, message);
+    }
+
+    /// <summary>
+    /// Обрабатывает письмо-объявление закупки от домашнего домена (ТЗ §3.2.1, §3.2.3):
+    /// извлекает данные из PDF, добавляет или обновляет закупку и сохраняет вложения
+    /// в корень папки закупки — <c>{Год}/{Номер}/имя_файла</c>
+    /// (для переторжки — <c>{Год}/{Номер}/Переторжка/имя_файла</c>), ТЗ §7.2.
+    /// </summary>
+    /// <param name="context">Контекст обработки сообщения.</param>
+    /// <param name="message">Событие с данными письма.</param>
+    private async Task ProcessAnnouncementAsync(ConsumeContext<EmailReceived> context, EmailReceived message)
+    {
+        // 1. Пробуем извлечь номер закупки из темы письма (ТЗ §6).
+        string subjectNumber = ExtractProcurementNumber(message.Subject);
+
+        // 2. В любом случае ищем PDF-вложение (ТЗ §3.2.1): номер может быть только в документе.
         EmailAttachment? pdfAttachment = message.Attachments.FirstOrDefault(IsPdfAttachment);
         ProcurementData? procurementData = null;
+        string? parseErrorMessage = null;
 
         if (pdfAttachment is not null)
         {
@@ -125,15 +155,13 @@ public partial class EmailReceivedConsumer(
                     break;
 
                 case ParseStatus.NoDataFound:
-                    // Документ прочитан, но обязательных полей нет: письмо требует ручного разбора.
-                    dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
-                    await dbContext.SaveChangesAsync(context.CancellationToken);
-
+                    // Документ прочитан, но обязательных полей в нём нет. Это не фатально:
+                    // если номер закупки указан в теме письма, объявление всё равно можно обработать.
+                    parseErrorMessage = parseResult.ErrorMessage;
                     logger.LogWarning(
-                        "В PDF-вложении письма {MessageId} не найдены данные закупки: {Reason}. Письмо сохранено со статусом {Status}, вложения не сохраняются.",
-                        message.MessageId, parseResult.ErrorMessage, StatusError);
-
-                    return;
+                        "В PDF-вложении письма {MessageId} не найдены данные закупки: {Reason}. Будет использован номер из темы письма, если он указан.",
+                        message.MessageId, parseResult.ErrorMessage);
+                    break;
 
                 default:
                     // Недействительный документ: пробрасываем исключение, чтобы MassTransit выполнил
@@ -147,52 +175,168 @@ public partial class EmailReceivedConsumer(
             }
         }
 
-        // 5. Сохраняем или обновляем закупку (переторжка не создаёт новую запись, ТЗ §7.1).
-        //    Запись только отслеживается контекстом — коммит произойдёт после сохранения файлов.
+        // 3. Сохраняем или обновляем закупку, если парсинг прошёл успешно (переторжка не создаёт новую запись, ТЗ §7.1).
         if (procurementData is not null)
         {
             await UpsertProcurementAsync(procurementData, context.CancellationToken);
         }
 
-        // Номер из PDF приоритетнее номера из темы письма, если данные извлечены успешно.
-        string effectiveNumber = procurementData?.Number ?? procurementNumber;
+        // 4. Определяем итоговый номер закупки: приоритет у PDF, затем тема письма.
+        string? effectiveNumber = procurementData?.Number;
+        if (string.IsNullOrWhiteSpace(effectiveNumber) && subjectNumber != DefaultProcurementNumber)
+        {
+            effectiveNumber = subjectNumber;
+        }
 
-        // Признак переторжки: тип из PDF либо ключевое слово в теме письма (ТЗ §3.2.3, §7.2).
+        // 5. Если номера нет ни в PDF, ни в теме — это ошибка, сохраняем письмо как Error.
+        //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
+        if (string.IsNullOrWhiteSpace(effectiveNumber))
+        {
+            dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
+            await dbContext.SaveChangesAsync(context.CancellationToken);
+
+            logger.LogWarning(
+                "В письме-объявлении {MessageId} не найден номер закупки ни в теме, ни в PDF (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
+                message.MessageId, parseErrorMessage ?? "нет PDF", StatusError);
+
+            return;
+        }
+
+        // 6. Признак переторжки: тип из PDF либо ключевое слово в теме письма (ТЗ §3.2.3, §7.2).
         bool isRebooking = procurementData?.Type == ProcurementType.Rebooking
             || message.Subject.Contains(RebookingKeyword, StringComparison.OrdinalIgnoreCase);
 
-        // 6. Сначала сохраняем вложения на диск. Если здесь произойдёт ошибка (нет прав,
-        //    заблокирован каталог, диск недоступен), исключение не перехватывается —
-        //    оно всплывает наверх, и MassTransit выполнит повторную попытку (Retry → DLQ).
+        // 7. Сохранение файлов в корень папки закупки: {Год}/{Номер}/имя_файла
+        //    (для переторжки — {Год}/{Номер}/Переторжка/имя_файла), ТЗ §7.2.
         if (message.Attachments.Count == 0)
         {
-            // Письмо без вложений — не ошибка и на диск не сохраняется (ТЗ §7.3).
             logger.LogInformation("Письмо {MessageId} не содержит вложений. Сохранение файлов пропущено.", message.MessageId);
         }
         else
         {
-            // Контрагентом считаем доменное имя отправителя (часть после '@').
-            string contractorName = ExtractContractorDomain(message.From);
-
             logger.LogInformation(
-                "Сохранение {AttachmentCount} вложений для письма {MessageId} (Закупка: {ProcurementNumber}, Контрагент: {Contractor}, Переторжка: {IsRebooking}).",
-                message.Attachments.Count, message.MessageId, effectiveNumber, contractorName, isRebooking);
+                "Сохранение {AttachmentCount} вложений объявления {MessageId} в корень папки закупки {ProcurementNumber} (Переторжка: {IsRebooking}).",
+                message.Attachments.Count, message.MessageId, effectiveNumber, isRebooking);
 
             foreach (EmailAttachment attachment in message.Attachments)
             {
-                await SaveAttachmentAsync(effectiveNumber, contractorName, isRebooking, attachment, context.CancellationToken);
+                await SaveAttachmentAsync(effectiveNumber, string.Empty, isRebooking, attachment, context.CancellationToken);
             }
         }
 
-        // 7. Только после успешного сохранения всех вложений фиксируем письмо и закупку в БД.
-        //    Так при сбое на шаге 6 в БД не остаётся записи, а сообщение будет повторно обработано.
+        // 8. Только после успешного сохранения вложений фиксируем письмо и закупку в БД.
         var emailEntity = CreateEmailEntity(message, StatusProcessed);
         dbContext.Emails.Add(emailEntity);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
         logger.LogInformation(
-            "Письмо {MessageId} сохранено в базу данных со статусом {Status}.",
+            "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status}.",
             message.MessageId, emailEntity.Status);
+    }
+
+    /// <summary>
+    /// Обрабатывает письмо-отклик контрагента (ТЗ §3.2.2):
+    /// проверяет существование закупки по номеру и срок подачи заявок.
+    /// При нарушении любого условия письмо сохраняется со статусом <c>Error</c>,
+    /// публикуется событие <see cref="AutoReplyRequired"/>, файлы на диск не сохраняются.
+    /// </summary>
+    /// <param name="context">Контекст обработки сообщения.</param>
+    /// <param name="message">Событие с данными письма.</param>
+    private async Task ProcessProposalAsync(ConsumeContext<EmailReceived> context, EmailReceived message)
+    {
+        string procurementNumber = ExtractProcurementNumber(message.Subject);
+
+        // Проверка 1 (существование): ищем закупку по номеру из темы письма.
+        ProcurementEntity? procurement = procurementNumber == DefaultProcurementNumber
+            ? null
+            : await dbContext.Procurements.FirstOrDefaultAsync(
+                entity => entity.Number == procurementNumber, context.CancellationToken);
+
+        if (procurement is null)
+        {
+            logger.LogWarning(
+                "Отклик {MessageId} отклонён: закупка {ProcurementNumber} не найдена в базе данных.",
+                message.MessageId, procurementNumber);
+
+            await StoreErrorEmailAndRequestAutoReplyAsync(context, message, ReasonProcurementNotFound);
+            return;
+        }
+
+        // Проверка 2 (дедлайн): заявки после срока подачи не принимаются (ТЗ §3.2.2).
+        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        if (procurement.Deadline.HasValue && procurement.Deadline.Value < today)
+        {
+            logger.LogWarning(
+                "Отклик {MessageId} отклонён: срок подачи заявок по закупке {ProcurementNumber} истёк {Deadline}.",
+                message.MessageId, procurement.Number, procurement.Deadline.Value);
+
+            await StoreErrorEmailAndRequestAutoReplyAsync(context, message, ReasonDeadlineExpired);
+            return;
+        }
+
+        if (message.Attachments.Count == 0)
+        {
+            // Письмо без вложений — не ошибка и на диск не сохраняется (ТЗ §7.3).
+            logger.LogInformation(
+                "Отклик {MessageId} не содержит вложений. Сохранение файлов пропущено.", message.MessageId);
+        }
+        else
+        {
+            // Контрагентом считаем доменное имя отправителя (часть после '@') — оно используется как папка.
+            string contractorName = ExtractDomain(message.From);
+
+            // Если текущее состояние закупки — переторжка, файлы кладутся в подкаталог «Переторжка» (ТЗ §7.2).
+            bool isRebooking = string.Equals(
+                procurement.Type, nameof(ProcurementType.Rebooking), StringComparison.OrdinalIgnoreCase);
+
+            logger.LogInformation(
+                "Сохранение {AttachmentCount} вложений отклика {MessageId} (Закупка: {ProcurementNumber}, Контрагент: {Contractor}, Переторжка: {IsRebooking}).",
+                message.Attachments.Count, message.MessageId, procurement.Number, contractorName, isRebooking);
+
+            foreach (EmailAttachment attachment in message.Attachments)
+            {
+                await SaveAttachmentAsync(procurement.Number, contractorName, isRebooking, attachment, context.CancellationToken);
+            }
+        }
+
+        var emailEntity = CreateEmailEntity(message, StatusProcessed);
+        dbContext.Emails.Add(emailEntity);
+        await dbContext.SaveChangesAsync(context.CancellationToken);
+
+        logger.LogInformation(
+            "Письмо-отклик {MessageId} сохранено в базу данных со статусом {Status}.",
+            message.MessageId, emailEntity.Status);
+    }
+
+    /// <summary>
+    /// Сохраняет письмо со статусом <c>Error</c> и публикует событие <see cref="AutoReplyRequired"/>,
+    /// чтобы отправителю был выслан автоответ с указанной причиной (ТЗ §3.2.2).
+    /// </summary>
+    /// <param name="context">Контекст обработки сообщения.</param>
+    /// <param name="message">Событие с данными письма.</param>
+    /// <param name="reason">Причина автоответа (например, <see cref="ReasonProcurementNotFound"/>).</param>
+    private async Task StoreErrorEmailAndRequestAutoReplyAsync(
+        ConsumeContext<EmailReceived> context,
+        EmailReceived message,
+        string reason)
+    {
+        // Файлы не сохраняются: письмо не может быть привязано к закупке либо пришло после срока.
+        dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
+        await dbContext.SaveChangesAsync(context.CancellationToken);
+
+        await publishEndpoint.Publish(
+            new AutoReplyRequired
+            {
+                MessageId = message.MessageId,
+                RecipientEmail = message.From,
+                Reason = reason
+            },
+            context.CancellationToken);
+
+        logger.LogInformation(
+            "Письмо {MessageId} сохранено со статусом {Status}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
+            message.MessageId, StatusError, nameof(AutoReplyRequired), reason, message.From);
     }
 
     /// <summary>
@@ -269,8 +413,11 @@ public partial class EmailReceivedConsumer(
     /// <summary>
     /// Сохраняет одно вложение письма в файловое хранилище.
     /// </summary>
-    /// <param name="procurementNumber">Номер закупки, извлечённый из темы письма.</param>
-    /// <param name="contractorName">Доменное имя контрагента-отправителя.</param>
+    /// <param name="procurementNumber">Номер закупки.</param>
+    /// <param name="contractorName">
+    /// Доменное имя контрагента-отправителя либо пустая строка для объявления закупки
+    /// (тогда файл сохраняется в корень папки закупки).
+    /// </param>
     /// <param name="isRebooking">Признак переторжки.</param>
     /// <param name="attachment">Вложение письма.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
@@ -315,23 +462,49 @@ public partial class EmailReceivedConsumer(
     }
 
     /// <summary>
-    /// Извлекает доменное имя контрагента из адреса отправителя (часть после символа '@').
-    /// Например, из <c>ivanov@romashka.ru</c> возвращает <c>romashka.ru</c>.
-    /// Если символ '@' отсутствует, возвращает исходную строку без изменений.
+    /// Извлекает домен из адреса отправителя (часть после последнего символа '@').
+    /// Например, из <c>ivanov@romashka.ru</c> возвращает <c>romashka.ru</c>,
+    /// из <c>Иванов &lt;ivanov@romashka.ru&gt;</c> — также <c>romashka.ru</c>.
+    /// Если символ '@' отсутствует, возвращает очищенную исходную строку.
     /// </summary>
     /// <param name="emailAddress">Адрес отправителя.</param>
-    /// <returns>Доменное имя контрагента или исходный адрес, если домен извлечь не удалось.</returns>
-    private static string ExtractContractorDomain(string emailAddress)
+    /// <returns>Доменное имя отправителя в нижнем регистре либо пустая строка.</returns>
+    private static string ExtractDomain(string emailAddress)
     {
         if (string.IsNullOrWhiteSpace(emailAddress))
         {
-            return emailAddress;
+            return string.Empty;
         }
 
-        int atIndex = emailAddress.LastIndexOf('@');
-        return atIndex >= 0 && atIndex < emailAddress.Length - 1
-            ? emailAddress[(atIndex + 1)..].Trim()
-            : emailAddress.Trim();
+        string trimmed = emailAddress.Trim().TrimEnd('>').Trim();
+        int atIndex = trimmed.LastIndexOf('@');
+
+        string domain = atIndex >= 0 && atIndex < trimmed.Length - 1
+            ? trimmed[(atIndex + 1)..]
+            : trimmed;
+
+        return domain.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Определяет, отправлено ли письмо с домашнего домена (ТЗ §3.2.1).
+    /// Сравнение выполняется регистронезависимо; при пустом <c>Mail:HomeDomain</c>
+    /// письмо считается откликом контрагента.
+    /// </summary>
+    /// <param name="senderDomain">Домен отправителя.</param>
+    /// <returns><c>true</c>, если письмо отправлено с домашнего домена.</returns>
+    private bool IsHomeDomain(string senderDomain)
+    {
+        string homeDomain = mailOptions.Value.HomeDomain?.Trim() ?? string.Empty;
+
+        if (homeDomain.Length == 0)
+        {
+            logger.LogWarning(
+                "Не задан домашний домен 'Mail:HomeDomain'. Письмо считается откликом контрагента.");
+            return false;
+        }
+
+        return string.Equals(senderDomain, homeDomain, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
