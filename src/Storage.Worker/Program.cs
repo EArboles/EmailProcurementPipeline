@@ -28,6 +28,10 @@ builder.Services.AddDbContext<StorageDbContext>(options =>
 builder.Services.Configure<StorageSettings>(builder.Configuration.GetSection("Storage"));
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 
+// Настройки и сервис парсинга PDF-документации (ТЗ §3.2.1, §6).
+builder.Services.Configure<PdfParsingSettings>(builder.Configuration.GetSection("PdfParsing"));
+builder.Services.AddScoped<IPdfParserService, PdfParserService>();
+
 builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<EmailReceivedConsumer>(); // Регистрируем нашего "слушателя"
