@@ -21,21 +21,23 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Ingestion.Worker запущен. Формируем тестовое письмо с PDF...");
+        logger.LogInformation("Ingestion.Worker запущен. Отправка тестовых писем...");
 
-        // 1. Генерируем минимальный PDF с нужным текстом
-        byte[] pdfBytes = CreateTestPdf(
+        // Настройка лицензии QuestPDF (один раз за время жизни приложения)
+        QuestPDF.Settings.License = LicenseType.Community;
+
+        // 1. Генерируем объявление закупки (от домашнего домена)
+        byte[] announcementPdf = CreatePdf(
             "Объявление закупки",
             "№ закупки: ЗК-2024-00123",
             "Ответственный: Иванов И.И.",
-            "Срок подачи: 01.12.2024");
+            "Срок подачи: 01.12.2026");
 
-        // 2. Создаем сообщение
-        var testMessage = new EmailReceived
+        var announcementMessage = new EmailReceived
         {
             MessageId = Guid.NewGuid(),
-            From = "ivanov@romashka.ru",
-            Subject = "Предложение по закупке ЗК-2024-00123",
+            From = "ivanov@home-domain.local",
+            Subject = "Объявление закупки ЗК-2024-00123",
             ReceivedAt = DateTime.UtcNow,
             Attachments =
             [
@@ -43,23 +45,55 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
                 {
                     Name = "documentation.pdf",
                     ContentType = "application/pdf",
-                    SizeBytes = pdfBytes.Length,
-                    Content = pdfBytes
+                    SizeBytes = announcementPdf.Length,
+                    Content = announcementPdf
                 }
             ]
         };
 
-        // 3. Отправляем
-        await bus.Publish(testMessage, stoppingToken);
-        logger.LogInformation("Сообщение {MessageId} с PDF-вложением отправлено!", testMessage.MessageId);
+        // 2. Генерируем отклик контрагента
+        byte[] proposalPdf = CreatePdf(
+            "Коммерческое предложение",
+            "От: ООО Ромашка",
+            "Мы готовы выполнить работы.");
 
+        var proposalMessage = new EmailReceived
+        {
+            MessageId = Guid.NewGuid(),
+            From = "manager@romashka.ru",
+            Subject = "Предложение по закупке ЗК-2024-00123",
+            ReceivedAt = DateTime.UtcNow,
+            Attachments =
+            [
+                new EmailAttachment
+                {
+                    Name = "proposal.pdf",
+                    ContentType = "application/pdf",
+                    SizeBytes = proposalPdf.Length,
+                    Content = proposalPdf
+                }
+            ]
+        };
+
+        // 3. Отправляем объявление
+        await bus.Publish(announcementMessage, stoppingToken);
+        logger.LogInformation("Отправлено объявление закупки (MessageId: {MessageId})", announcementMessage.MessageId);
+
+        // Ждем 2 секунды, чтобы объявление успело обработаться до отклика
+        await Task.Delay(2000, stoppingToken);
+
+        // 4. Отправляем отклик
+        await bus.Publish(proposalMessage, stoppingToken);
+        logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", proposalMessage.MessageId);
+
+        // Больше ничего не делаем, просто ждем
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }
 
      /// <summary>
-    /// Генерирует простейший валидный PDF-документ с текстом (только ASCII/кириллица через WinAnsi).
+    /// Генерирует простейший валидный PDF-документ с текстом в памяти.
     /// </summary>
-    private static byte[] CreateTestPdf(params string[] lines)
+    private static byte[] CreatePdf(params string[] lines)
     {
         // Настройка лицензии (один раз при старте)
         QuestPDF.Settings.License = LicenseType.Community;
