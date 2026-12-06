@@ -2,6 +2,9 @@ using System.Text;
 using MassTransit;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 
 namespace Ingestion.Worker;
 
@@ -18,15 +21,16 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Ingestion.Worker запущен и готов к работе!");
+        _logger.LogInformation("Ingestion.Worker запущен. Формируем тестовое письмо с PDF...");
 
-        // Формируем тестовое вложение "test.txt" с содержимым "Hello World".
-        const string attachmentName = "test.txt";
-        const string attachmentContent = "Hello World";
-        byte[] attachmentBytes = Encoding.UTF8.GetBytes(attachmentContent);
+        // 1. Генерируем минимальный PDF с нужным текстом
+        byte[] pdfBytes = CreateTestPdf(
+            "Объявление закупки",
+            "№ закупки: ЗК-2024-00123",
+            "Ответственный: Иванов И.И.",
+            "Срок подачи: 01.12.2024");
 
-        // Создаем тестовое сообщение. В теме указан номер закупки по формату из ТЗ §6,
-        // чтобы Storage.Worker смог извлечь номер и сохранить вложение на диск.
+        // 2. Создаем сообщение
         var testMessage = new EmailReceived
         {
             MessageId = Guid.NewGuid(),
@@ -37,22 +41,43 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
             [
                 new EmailAttachment
                 {
-                    Name = attachmentName,
-                    ContentType = "text/plain",
-                    SizeBytes = attachmentBytes.Length,
-                    Content = attachmentBytes
+                    Name = "documentation.pdf",
+                    ContentType = "application/pdf",
+                    SizeBytes = pdfBytes.Length,
+                    Content = pdfBytes
                 }
             ]
         };
 
-        // Отправляем в RabbitMQ
-        await _bus.Publish(testMessage, stoppingToken);
+        // 3. Отправляем
+        await bus.Publish(testMessage, stoppingToken);
+        logger.LogInformation("Сообщение {MessageId} с PDF-вложением отправлено!", testMessage.MessageId);
 
-        _logger.LogInformation(
-            "Сообщение {MessageId} с вложением {AttachmentName} отправлено в RabbitMQ!",
-            testMessage.MessageId, attachmentName);
-
-        // Больше ничего не делаем, просто ждем
         await Task.Delay(Timeout.Infinite, stoppingToken);
+    }
+
+     /// <summary>
+    /// Генерирует простейший валидный PDF-документ с текстом (только ASCII/кириллица через WinAnsi).
+    /// </summary>
+    private static byte[] CreateTestPdf(params string[] lines)
+    {
+        // Настройка лицензии (один раз при старте)
+        QuestPDF.Settings.License = LicenseType.Community;
+
+        return Document.Create(container =>
+        {
+            container.Page(page =>
+            {
+                page.Size(PageSizes.A4);
+                page.Margin(40);
+                page.Content().Column(column =>
+                {
+                    foreach (var line in lines)
+                    {
+                        column.Item().Text(line);
+                    }
+                });
+            });
+        }).GeneratePdf();
     }
 }
