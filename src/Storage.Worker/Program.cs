@@ -31,6 +31,7 @@ builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<EmailReceivedConsumer>(); // Регистрируем нашего "слушателя"
+    x.AddConsumer<EmailReceivedConsumerFault>(); // Обработчик ошибок (Fault Consumer) для DLQ
 
     x.UsingRabbitMq((context, cfg) =>
     {
@@ -39,6 +40,11 @@ builder.Services.AddMassTransit(x =>
             h.Username(rabbitSettings.Username);
             h.Password(rabbitSettings.Password);
         });
+
+        // Политика Retry (ТЗ §4.2, §9): 3 повторные попытки с экспоненциальным backoff.
+        // Интервал: 5 с -> 10 с -> 20 с (ограничение сверху 30 с), шаг экспоненты 5 с.
+        // После исчерпания попыток сообщение уходит в DLQ (_error), а Fault Consumer логирует причину.
+        cfg.UseMessageRetry(r => r.Exponential(3, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5)));
 
         cfg.ConfigureEndpoints(context); // Автоматически создаст очереди
     });
