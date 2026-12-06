@@ -4,7 +4,9 @@ using Serilog;
 using Storage.Worker;
 using Procurement.Shared.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Storage.Worker.Configuration;
 using Storage.Worker.Data;
+using Storage.Worker.Services;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
@@ -21,6 +23,10 @@ RabbitMqSettings rabbitSettings = builder.Configuration
 string connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Секция 'ConnectionStrings' не найдена в конфигурации.");
 builder.Services.AddDbContext<StorageDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+// Настройки файлового хранилища через Options Pattern и сервис сохранения вложений.
+builder.Services.Configure<StorageSettings>(builder.Configuration.GetSection("Storage"));
+builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 
 builder.Services.AddMassTransit(x =>
 {
