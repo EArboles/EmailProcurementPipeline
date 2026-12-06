@@ -1,3 +1,5 @@
+using Procurement.Shared.Models;
+
 namespace Procurement.Shared.Messages;
 
 /// <summary>
@@ -24,4 +26,9 @@ public record EmailReceived
     /// Дата и время получения письма (в UTC).
     /// </summary>
     public DateTime ReceivedAt { get; init; }
+
+    /// <summary>
+    /// Список вложений письма. Письмо без вложений содержит пустой список (согласно ТЗ §7.3).
+    /// </summary>
+    public List<EmailAttachment> Attachments { get; init; } = [];
 }
