@@ -8,13 +8,15 @@ using Procurement.Shared.Models;
 using Storage.Worker.Consumers;
 using Storage.Worker.Data;
 using Storage.Worker.Data.Entities;
+using Storage.Worker.Models;
 using Storage.Worker.Services;
 
 namespace Storage.Worker.Tests;
 
 /// <summary>
 /// Набор юнит-тестов для <see cref="EmailReceivedConsumer"/>.
-/// Проверяет успешную обработку, идемпотентность по <c>MessageId</c>,
+/// Проверяет успешную обработку, идемпотентность по <c>MessageId</c>, извлечение данных закупки
+/// из PDF (ТЗ §3.2.1), сохранение закупки в БД (ТЗ §8), обновление записи при переторжке (ТЗ §7.1),
 /// а также обработку писем без номера закупки и без вложений (ТЗ §4.1, §4.2, §7.3, §7.4).
 /// </summary>
 public sealed class EmailReceivedConsumerTests : IDisposable
@@ -45,6 +47,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private const string StatusError = "Error";
 
     /// <summary>
+    /// ФИО ответственного за закупку, которое «извлекает» мок парсера PDF.
+    /// </summary>
+    private const string Responsible = "Иванов И.И.";
+
+    /// <summary>
     /// Путь, который возвращает мок файлового хранилища при сохранении вложения.
     /// </summary>
     private const string SavedPath = "2024/ЗК-2024-00123/romashka.ru/proposal.pdf";
@@ -60,7 +67,13 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private readonly Mock<IFileStorageService> _fileStorageMock = new();
 
     /// <summary>
-    /// Создаёт изолированный InMemory-контекст БД для теста.
+    /// Мок сервиса извлечения данных закупки из PDF.
+    /// </summary>
+    private readonly Mock<IPdfParserService> _pdfParserMock = new();
+
+    /// <summary>
+    /// Создаёт изолированный InMemory-контекст БД для теста и настраивает мок парсера PDF
+    /// на успешное извлечение данных закупки по умолчанию.
     /// </summary>
     public EmailReceivedConsumerTests()
     {
@@ -69,6 +82,33 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             .Options;
 
         _dbContext = new StorageDbContext(options);
+
+        SetupParserResult(ParseStatus.Success);
+    }
+
+    /// <summary>
+    /// Настраивает мок парсера PDF на возврат заданного статуса извлечения данных.
+    /// </summary>
+    /// <param name="status">Статус извлечения данных закупки.</param>
+    /// <param name="type">Тип закупки, который «извлекается» из документа.</param>
+    private void SetupParserResult(ParseStatus status, ProcurementType type = ProcurementType.Primary)
+    {
+        ParseResult result = status switch
+        {
+            ParseStatus.Success => ParseResult.Success(new ProcurementData
+            {
+                Number = ProcurementNumber,
+                Responsible = Responsible,
+                Deadline = new DateOnly(2024, 12, 1),
+                Type = type
+            }),
+            ParseStatus.NoDataFound => ParseResult.NoDataFound("В документе не найдены обязательные поля."),
+            _ => ParseResult.InvalidDocument("Файл повреждён.")
+        };
+
+        _pdfParserMock
+            .Setup(parser => parser.ParseAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
     }
 
     /// <summary>
@@ -77,12 +117,12 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public void Dispose() => _dbContext.Dispose();
 
     /// <summary>
-    /// Создаёт тестируемый консьюмер с InMemory-контекстом БД, моком файлового хранилища
-    /// и <see cref="NullLogger{T}"/> (реальный логгер в юнит-тестах не нужен).
+    /// Создаёт тестируемый консьюмер с InMemory-контекстом БД, моками файлового хранилища
+    /// и парсера PDF, а также <see cref="NullLogger{T}"/> (реальный логгер в юнит-тестах не нужен).
     /// </summary>
     /// <returns>Экземпляр <see cref="EmailReceivedConsumer"/>.</returns>
     private EmailReceivedConsumer CreateConsumer() =>
-        new(NullLogger<EmailReceivedConsumer>.Instance, _dbContext, _fileStorageMock.Object);
+        new(NullLogger<EmailReceivedConsumer>.Instance, _dbContext, _fileStorageMock.Object, _pdfParserMock.Object);
 
     /// <summary>
     /// Создаёт мок <see cref="ConsumeContext{T}"/> для переданного сообщения.
@@ -195,6 +235,21 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(SenderAddress, entity.FromAddress);
         Assert.Equal(message.Subject, entity.Subject);
         Assert.Equal(StatusProcessed, entity.Status);
+
+        // Assert: парсер PDF вызван с содержимым PDF-вложения.
+        _pdfParserMock.Verify(
+            parser => parser.ParseAsync(
+                It.Is<byte[]>(content => content.SequenceEqual(attachment.Content)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // Assert: данные закупки сохранены в таблицу procurements (ТЗ §8).
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(ProcurementNumber, procurement.Number);
+        Assert.Equal(nameof(ProcurementType.Primary), procurement.Type);
+        Assert.Equal(Responsible, procurement.Responsible);
+        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
+        Assert.Equal("Open", procurement.State);
     }
 
     /// <summary>
@@ -305,6 +360,9 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             $"Переторжка по закупке {ProcurementNumber}",
             attachment);
 
+        // Переторжка распознаётся и по тексту PDF-документа (ТЗ §3.2.1).
+        SetupParserResult(ParseStatus.Success, ProcurementType.Rebooking);
+
         _fileStorageMock
             .Setup(service => service.SaveAttachmentAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
@@ -330,5 +388,122 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(StatusProcessed, entity.Status);
+
+        // Assert: закупка сохранена с типом Rebooking (ТЗ §3.2.1, §7.1).
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(ProcurementNumber, procurement.Number);
+        Assert.Equal(nameof(ProcurementType.Rebooking), procurement.Type);
+    }
+
+    /// <summary>
+    /// Переторжка уже известной закупки: запись в <c>procurements</c> не дублируется, а обновляется —
+    /// меняются тип, ответственный и <c>UpdatedAt</c>, а <c>CreatedAt</c> остаётся прежним (ТЗ §7.1, §8).
+    /// </summary>
+    [Fact]
+    public async Task Consume_RebookingForExistingProcurement_UpdatesRecordInsteadOfInserting()
+    {
+        // Arrange: закупка уже объявлена ранее как первичная.
+        DateTime createdAt = DateTime.UtcNow.AddDays(-3);
+        var existing = new ProcurementEntity
+        {
+            Number = ProcurementNumber,
+            Type = nameof(ProcurementType.Primary),
+            Responsible = "Петров П.П.",
+            Deadline = new DateOnly(2024, 11, 1),
+            State = "Open",
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt
+        };
+
+        _dbContext.Procurements.Add(existing);
+        await _dbContext.SaveChangesAsync();
+
+        SetupParserResult(ParseStatus.Success, ProcurementType.Rebooking);
+
+        _fileStorageMock
+            .Setup(service => service.SaveAttachmentAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SavedPath);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateMessage(
+            messageId,
+            $"Переторжка по закупке {ProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
+
+        // Act
+        await consumer.Consume(contextMock.Object);
+
+        // Assert: в таблице ровно одна запись закупки, обновлённая данными переторжки.
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(nameof(ProcurementType.Rebooking), procurement.Type);
+        Assert.Equal(Responsible, procurement.Responsible);
+        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
+        Assert.Equal(createdAt, procurement.CreatedAt);
+        Assert.True(procurement.UpdatedAt > createdAt);
+
+        Assert.Equal(1, await _dbContext.Emails.CountAsync());
+    }
+
+    /// <summary>
+    /// PDF прочитан, но обязательные поля не найдены (<see cref="ParseStatus.NoDataFound"/>):
+    /// письмо сохраняется со статусом <c>Error</c>, закупка не создаётся, файлы на диск не сохраняются.
+    /// </summary>
+    [Fact]
+    public async Task Consume_PdfWithoutProcurementData_StoresErrorRecordAndSkipsAttachments()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.NoDataFound);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateMessage(
+            messageId,
+            $"Объявление закупки {ProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
+
+        // Act
+        await consumer.Consume(contextMock.Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusError, entity.Status);
+    }
+
+    /// <summary>
+    /// Недействительный PDF (<see cref="ParseStatus.InvalidDocument"/>): консьюмер выбрасывает
+    /// <see cref="InvalidOperationException"/>, чтобы сообщение ушло в DLQ (ТЗ §4.2).
+    /// В БД при этом ничего не записывается.
+    /// </summary>
+    [Fact]
+    public async Task Consume_InvalidPdf_ThrowsInvalidOperationExceptionAndStoresNothing()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.InvalidDocument);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateMessage(
+            messageId,
+            $"Объявление закупки {ProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+        Mock<ConsumeContext<EmailReceived>> contextMock = CreateConsumeContext(message);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.Consume(contextMock.Object));
+
+        VerifyAttachmentNeverSaved();
+        Assert.Equal(0, await _dbContext.Emails.CountAsync());
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
     }
 }

@@ -5,22 +5,26 @@ using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 using Storage.Worker.Data;
 using Storage.Worker.Data.Entities;
+using Storage.Worker.Models;
 using Storage.Worker.Services;
 
 namespace Storage.Worker.Consumers;
 
 /// <summary>
 /// Обработчик (консьюмер) события <see cref="EmailReceived"/>.
-/// Выполняет идемпотентное сохранение метаданных письма в базу данных
-/// и сохраняет вложения письма на диск через <see cref="IFileStorageService"/>.
+/// Выполняет идемпотентное сохранение метаданных письма в базу данных, извлекает данные о закупке
+/// из PDF-вложения через <see cref="IPdfParserService"/> (ТЗ §3.2.1), ведёт запись закупки
+/// в таблице <c>procurements</c> (ТЗ §8) и сохраняет вложения на диск через <see cref="IFileStorageService"/>.
 /// </summary>
 /// <param name="logger">Логгер.</param>
 /// <param name="dbContext">Контекст базы данных.</param>
 /// <param name="fileStorageService">Сервис сохранения вложений в файловое хранилище.</param>
+/// <param name="pdfParser">Сервис извлечения данных о закупке из PDF-документации.</param>
 public partial class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     StorageDbContext dbContext,
-    IFileStorageService fileStorageService) : IConsumer<EmailReceived>
+    IFileStorageService fileStorageService,
+    IPdfParserService pdfParser) : IConsumer<EmailReceived>
 {
     /// <summary>
     /// Ключевое слово, по наличию которого в теме письма определяется переторжка (ТЗ §3.2.3, §7.1).
@@ -38,15 +42,31 @@ public partial class EmailReceivedConsumer(
     private const string StatusProcessed = "Processed";
 
     /// <summary>
-    /// Статус письма, требующего внимания (например, не найден номер закупки).
+    /// Статус письма, требующего внимания (например, не найден номер закупки или данные в PDF).
     /// </summary>
     private const string StatusError = "Error";
+
+    /// <summary>
+    /// Начальное состояние новой закупки (ТЗ §8).
+    /// </summary>
+    private const string ProcurementStateOpen = "Open";
+
+    /// <summary>
+    /// MIME-тип PDF-документа.
+    /// </summary>
+    private const string PdfContentType = "application/pdf";
+
+    /// <summary>
+    /// Расширение PDF-документа.
+    /// </summary>
+    private const string PdfExtension = ".pdf";
 
     /// <inheritdoc />
     /// <remarks>
     /// Порядок операций важен для отказоустойчивости: сначала проверяется идемпотентность,
-    /// затем извлекается номер закупки, затем вложения сохраняются на диск и только после этого
-    /// выполняется запись в БД. Ошибки сохранения файлов НЕ перехватываются — они всплывают наверх,
+    /// затем извлекается номер закупки и разбирается PDF, затем вложения сохраняются на диск и только
+    /// после этого выполняется запись в БД (письмо и закупка коммитятся одной транзакцией).
+    /// Ошибки сохранения файлов НЕ перехватываются — они всплывают наверх,
     /// чтобы MassTransit выполнил retry, а при исчерпании попыток сообщение ушло в DLQ (ТЗ §4.2).
     /// </remarks>
     public async Task Consume(ConsumeContext<EmailReceived> context)
@@ -70,9 +90,6 @@ public partial class EmailReceivedConsumer(
         string procurementNumber = ExtractProcurementNumber(message.Subject);
         bool hasProcurementNumber = procurementNumber != DefaultProcurementNumber;
 
-        // Временно определяем переторжку по наличию слова "Переторжка" в теме письма (ТЗ §3.2.3).
-        bool isRebooking = message.Subject.Contains(RebookingKeyword, StringComparison.OrdinalIgnoreCase);
-
         // 3. Если номер закупки не найден — сохраняем письмо в БД со статусом Error и выходим.
         //    Вложения без номера закупки на диск НЕ сохраняются (некуда их положить).
         //    В будущем здесь будет отправка автоответа отправителю.
@@ -88,7 +105,63 @@ public partial class EmailReceivedConsumer(
             return;
         }
 
-        // 4. Сначала сохраняем вложения на диск. Если здесь произойдёт ошибка (нет прав,
+        // 4. Ищем PDF-вложение с документацией закупки. Пока признаком письма от домашнего домена
+        //    считается наличие номера закупки в теме (ТЗ §3.2.1); проверка домена — в следующей итерации.
+        EmailAttachment? pdfAttachment = message.Attachments.FirstOrDefault(IsPdfAttachment);
+        ProcurementData? procurementData = null;
+
+        if (pdfAttachment is not null)
+        {
+            logger.LogInformation(
+                "Письмо {MessageId} содержит PDF-вложение {FileName}. Запуск извлечения данных закупки...",
+                message.MessageId, pdfAttachment.Name);
+
+            ParseResult parseResult = await pdfParser.ParseAsync(pdfAttachment.Content ?? [], context.CancellationToken);
+
+            switch (parseResult.Status)
+            {
+                case ParseStatus.Success:
+                    procurementData = parseResult.Data!;
+                    break;
+
+                case ParseStatus.NoDataFound:
+                    // Документ прочитан, но обязательных полей нет: письмо требует ручного разбора.
+                    dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
+                    await dbContext.SaveChangesAsync(context.CancellationToken);
+
+                    logger.LogWarning(
+                        "В PDF-вложении письма {MessageId} не найдены данные закупки: {Reason}. Письмо сохранено со статусом {Status}, вложения не сохраняются.",
+                        message.MessageId, parseResult.ErrorMessage, StatusError);
+
+                    return;
+
+                default:
+                    // Недействительный документ: пробрасываем исключение, чтобы MassTransit выполнил
+                    // retry, а затем переместил сообщение в DLQ для ручного разбора (ТЗ §4.2).
+                    logger.LogError(
+                        "PDF-вложение {FileName} письма {MessageId} недействительно: {Reason}.",
+                        pdfAttachment.Name, message.MessageId, parseResult.ErrorMessage);
+
+                    throw new InvalidOperationException(
+                        $"PDF-документ письма {message.MessageId} недействителен: {parseResult.ErrorMessage}");
+            }
+        }
+
+        // 5. Сохраняем или обновляем закупку (переторжка не создаёт новую запись, ТЗ §7.1).
+        //    Запись только отслеживается контекстом — коммит произойдёт после сохранения файлов.
+        if (procurementData is not null)
+        {
+            await UpsertProcurementAsync(procurementData, context.CancellationToken);
+        }
+
+        // Номер из PDF приоритетнее номера из темы письма, если данные извлечены успешно.
+        string effectiveNumber = procurementData?.Number ?? procurementNumber;
+
+        // Признак переторжки: тип из PDF либо ключевое слово в теме письма (ТЗ §3.2.3, §7.2).
+        bool isRebooking = procurementData?.Type == ProcurementType.Rebooking
+            || message.Subject.Contains(RebookingKeyword, StringComparison.OrdinalIgnoreCase);
+
+        // 6. Сначала сохраняем вложения на диск. Если здесь произойдёт ошибка (нет прав,
         //    заблокирован каталог, диск недоступен), исключение не перехватывается —
         //    оно всплывает наверх, и MassTransit выполнит повторную попытку (Retry → DLQ).
         if (message.Attachments.Count == 0)
@@ -103,16 +176,16 @@ public partial class EmailReceivedConsumer(
 
             logger.LogInformation(
                 "Сохранение {AttachmentCount} вложений для письма {MessageId} (Закупка: {ProcurementNumber}, Контрагент: {Contractor}, Переторжка: {IsRebooking}).",
-                message.Attachments.Count, message.MessageId, procurementNumber, contractorName, isRebooking);
+                message.Attachments.Count, message.MessageId, effectiveNumber, contractorName, isRebooking);
 
             foreach (EmailAttachment attachment in message.Attachments)
             {
-                await SaveAttachmentAsync(procurementNumber, contractorName, isRebooking, attachment, context.CancellationToken);
+                await SaveAttachmentAsync(effectiveNumber, contractorName, isRebooking, attachment, context.CancellationToken);
             }
         }
 
-        // 5. Только после успешного сохранения всех вложений фиксируем письмо в БД.
-        //    Так при сбое на шаге 4 в БД не остаётся записи, а сообщение будет повторно обработано.
+        // 7. Только после успешного сохранения всех вложений фиксируем письмо и закупку в БД.
+        //    Так при сбое на шаге 6 в БД не остаётся записи, а сообщение будет повторно обработано.
         var emailEntity = CreateEmailEntity(message, StatusProcessed);
         dbContext.Emails.Add(emailEntity);
         await dbContext.SaveChangesAsync(context.CancellationToken);
@@ -121,6 +194,61 @@ public partial class EmailReceivedConsumer(
             "Письмо {MessageId} сохранено в базу данных со статусом {Status}.",
             message.MessageId, emailEntity.Status);
     }
+
+    /// <summary>
+    /// Сохраняет данные закупки в таблицу <c>procurements</c> либо обновляет существующую запись.
+    /// Если закупка с таким номером уже есть (переторжка), запись не дублируется, а обновляется
+    /// (ТЗ §7.1, §8): меняются тип, ответственный, срок и <c>UpdatedAt</c>.
+    /// </summary>
+    /// <param name="data">Данные закупки, извлечённые из PDF.</param>
+    /// <param name="cancellationToken">Токен отмены операции.</param>
+    private async Task UpsertProcurementAsync(ProcurementData data, CancellationToken cancellationToken)
+    {
+        DateTime now = DateTime.UtcNow;
+        string type = data.Type.ToString();
+
+        ProcurementEntity? existing = await dbContext.Procurements
+            .FirstOrDefaultAsync(procurement => procurement.Number == data.Number, cancellationToken);
+
+        if (existing is null)
+        {
+            dbContext.Procurements.Add(new ProcurementEntity
+            {
+                Id = Guid.NewGuid(),
+                Number = data.Number,
+                Type = type,
+                Responsible = data.Responsible,
+                Deadline = data.Deadline,
+                State = ProcurementStateOpen,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+
+            logger.LogInformation(
+                "Закупка {ProcurementNumber} добавлена в базу данных (Тип: {Type}, Ответственный: {Responsible}, Срок: {Deadline}).",
+                data.Number, type, data.Responsible, data.Deadline);
+
+            return;
+        }
+
+        existing.Type = type;
+        existing.Responsible = data.Responsible;
+        existing.Deadline = data.Deadline;
+        existing.UpdatedAt = now;
+
+        logger.LogInformation(
+            "Закупка {ProcurementNumber} уже существует. Запись обновлена вместо создания новой (Тип: {Type}).",
+            data.Number, type);
+    }
+
+    /// <summary>
+    /// Определяет, является ли вложение PDF-документом (по MIME-типу или расширению имени файла).
+    /// </summary>
+    /// <param name="attachment">Вложение письма.</param>
+    /// <returns><c>true</c>, если вложение — PDF-документ.</returns>
+    private static bool IsPdfAttachment(EmailAttachment attachment) =>
+        string.Equals(attachment.ContentType, PdfContentType, StringComparison.OrdinalIgnoreCase)
+        || attachment.Name.EndsWith(PdfExtension, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Создаёт сущность письма для записи в БД с заданным статусом обработки.
