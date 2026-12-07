@@ -50,16 +50,6 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private const string ContractorDomain = "romashka.ru";
 
     /// <summary>
-    /// Статус успешно обработанного письма.
-    /// </summary>
-    private const string StatusProcessed = "Processed";
-
-    /// <summary>
-    /// Статус письма, требующего внимания (ошибка обработки).
-    /// </summary>
-    private const string StatusError = "Error";
-
-    /// <summary>
     /// Причина автоответа: закупка не найдена (ТЗ §3.2.2).
     /// </summary>
     private const string ReasonProcurementNotFound = "Закупка не найдена";
@@ -371,7 +361,16 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(messageId, entity.MessageId);
         Assert.Equal(HomeSenderAddress, entity.FromAddress);
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Announcement, entity.Classification);
+
+        // Assert: метаданные вложения сохранены в таблице attachments и привязаны к закупке (ТЗ §8).
+        AttachmentEntity savedAttachment = await _dbContext.Attachments.SingleAsync();
+        Assert.Equal(messageId, savedAttachment.MessageId);
+        Assert.Equal(procurement.Id, savedAttachment.ProcurementId);
+        Assert.Equal(attachment.Name, savedAttachment.FileName);
+        Assert.False(string.IsNullOrWhiteSpace(savedAttachment.StoragePath));
+        Assert.Null(savedAttachment.Contractor);
 
         VerifyAutoReplyNeverPublished();
     }
@@ -403,7 +402,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Once);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
         VerifyAutoReplyNeverPublished();
     }
 
@@ -432,7 +431,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Once);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
     }
 
     /// <summary>
@@ -459,7 +458,9 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusError, entity.Status);
+        Assert.Equal(EmailStatus.Failed, entity.Status);
+        Assert.Equal(EmailClassification.Error, entity.Classification);
+        Assert.Equal(0, await _dbContext.Attachments.CountAsync());
     }
 
     /// <summary>
@@ -488,7 +489,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Once);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
     }
 
@@ -513,7 +514,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         VerifyAutoReplyNeverPublished();
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
     }
 
     /// <summary>
@@ -559,7 +560,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     {
         // Arrange
         Guid messageId = Guid.NewGuid();
-        const string existingStatus = "AlreadyProcessed";
+        const EmailStatus existingStatus = EmailStatus.Ignored;
 
         _dbContext.Emails.Add(new EmailEntity
         {
@@ -613,7 +614,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(messageId, entity.MessageId);
         Assert.Equal(ContractorAddress, entity.FromAddress);
-        Assert.Equal(StatusError, entity.Status);
+        Assert.Equal(EmailStatus.Failed, entity.Status);
 
         // Assert: опубликовано событие автоответа с корректными полями.
         VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
@@ -639,7 +640,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         VerifyAttachmentNeverSaved();
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusError, entity.Status);
+        Assert.Equal(EmailStatus.Failed, entity.Status);
 
         VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
     }
@@ -671,7 +672,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         VerifyAttachmentNeverSaved();
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusError, entity.Status);
+        Assert.Equal(EmailStatus.Failed, entity.Status);
 
         VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonDeadlineExpired);
     }
@@ -715,7 +716,14 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         // Assert: письмо в статусе Processed, автоответ не публикуется.
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(messageId, entity.MessageId);
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Proposal, entity.Classification);
+
+        // Assert: метаданные вложения сохранены и привязаны к контрагенту (ТЗ §8).
+        AttachmentEntity savedAttachment = await _dbContext.Attachments.SingleAsync();
+        Assert.Equal(messageId, savedAttachment.MessageId);
+        Assert.Equal(attachment.Name, savedAttachment.FileName);
+        Assert.Equal(ContractorDomain, savedAttachment.Contractor);
 
         VerifyAutoReplyNeverPublished();
     }
@@ -752,7 +760,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Once);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
     }
 
     /// <summary>
@@ -779,7 +787,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         VerifyAutoReplyNeverPublished();
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
     }
 
     /// <summary>
@@ -864,7 +872,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
         // Assert: письмо обработано, сохранено со статусом Processed.
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(StatusProcessed, entity.Status);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
         VerifyAutoReplyNeverPublished();
     }
 }

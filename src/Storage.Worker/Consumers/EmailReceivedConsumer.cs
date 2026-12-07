@@ -62,16 +62,6 @@ public class EmailReceivedConsumer(
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
-    /// Статус письма, успешно обработанного.
-    /// </summary>
-    private const string StatusProcessed = "Processed";
-
-    /// <summary>
-    /// Статус письма, требующего внимания (номер закупки не найден, закупка не найдена, срок истёк и т.п.).
-    /// </summary>
-    private const string StatusError = "Error";
-
-    /// <summary>
     /// Начальное состояние новой закупки (ТЗ §8).
     /// </summary>
     private const string ProcurementStateOpen = "Open";
@@ -208,9 +198,11 @@ public class EmailReceivedConsumer(
         }
 
         // 3. Сохраняем или обновляем закупку, если парсинг прошёл успешно (переторжка не создаёт новую запись, ТЗ §7.1).
+        //    Возвращённая сущность нужна, чтобы связать вложения с закупкой (procurement_id, ТЗ §8).
+        ProcurementEntity? procurement = null;
         if (procurementData is not null)
         {
-            await UpsertProcurementAsync(procurementData, context.CancellationToken);
+            procurement = await UpsertProcurementAsync(procurementData, context.CancellationToken);
         }
 
         // 4. Определяем итоговый номер закупки: приоритет у PDF, затем тема письма.
@@ -220,16 +212,16 @@ public class EmailReceivedConsumer(
             effectiveNumber = subjectNumber;
         }
 
-        // 5. Если номера нет ни в PDF, ни в теме — это ошибка, сохраняем письмо как Error.
+        // 5. Если номера нет ни в PDF, ни в теме — это ошибка, сохраняем письмо как Failed/Error.
         //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
         if (string.IsNullOrWhiteSpace(effectiveNumber))
         {
-            dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
+            dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
             await dbContext.SaveChangesAsync(context.CancellationToken);
 
             logger.LogWarning(
                 "В письме-объявлении {MessageId} не найден номер закупки ни в теме, ни в PDF (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
-                message.MessageId, parseErrorMessage ?? "нет PDF", StatusError);
+                message.MessageId, parseErrorMessage ?? "нет PDF", EmailStatus.Failed);
 
             return;
         }
@@ -240,6 +232,7 @@ public class EmailReceivedConsumer(
 
         // 7. Сохранение файлов в корень папки закупки: {Год}/{Номер}/имя_файла
         //    (для переторжки — {Год}/{Номер}/Переторжка/имя_файла), ТЗ §7.2.
+        List<AttachmentEntity> attachments = [];
         if (message.Attachments.Count == 0)
         {
             logger.LogInformation("Письмо {MessageId} не содержит вложений. Сохранение файлов пропущено.", message.MessageId);
@@ -252,13 +245,23 @@ public class EmailReceivedConsumer(
 
             foreach (EmailAttachment attachment in message.Attachments)
             {
-                await SaveAttachmentAsync(effectiveNumber, string.Empty, isRebooking, attachment, context.CancellationToken);
+                AttachmentEntity savedAttachment = await SaveAttachmentAsync(
+                    message.MessageId,
+                    procurement?.Id,
+                    effectiveNumber!,
+                    string.Empty,
+                    isRebooking,
+                    attachment,
+                    context.CancellationToken);
+
+                attachments.Add(savedAttachment);
             }
         }
 
-        // 8. Только после успешного сохранения вложений фиксируем письмо и закупку в БД.
-        var emailEntity = CreateEmailEntity(message, StatusProcessed);
+        // 8. Только после успешного сохранения файлов фиксируем письмо, закупку и метаданные вложений в БД.
+        var emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Announcement);
         dbContext.Emails.Add(emailEntity);
+        dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
         logger.LogInformation(
@@ -307,6 +310,10 @@ public class EmailReceivedConsumer(
             return;
         }
 
+        // Контрагентом считаем доменное имя отправителя (часть после '@') — оно используется как папка.
+        string contractorName = ExtractDomain(message.From);
+
+        List<AttachmentEntity> attachments = [];
         if (message.Attachments.Count == 0)
         {
             // Письмо без вложений — не ошибка и на диск не сохраняется (ТЗ §7.3).
@@ -315,9 +322,6 @@ public class EmailReceivedConsumer(
         }
         else
         {
-            // Контрагентом считаем доменное имя отправителя (часть после '@') — оно используется как папка.
-            string contractorName = ExtractDomain(message.From);
-
             // Если текущее состояние закупки — переторжка, файлы кладутся в подкаталог «Переторжка» (ТЗ §7.2).
             bool isRebooking = string.Equals(
                 procurement.Type, nameof(ProcurementType.Rebooking), StringComparison.OrdinalIgnoreCase);
@@ -328,12 +332,22 @@ public class EmailReceivedConsumer(
 
             foreach (EmailAttachment attachment in message.Attachments)
             {
-                await SaveAttachmentAsync(procurement.Number, contractorName, isRebooking, attachment, context.CancellationToken);
+                AttachmentEntity savedAttachment = await SaveAttachmentAsync(
+                    message.MessageId,
+                    procurement.Id,
+                    procurement.Number,
+                    contractorName,
+                    isRebooking,
+                    attachment,
+                    context.CancellationToken);
+
+                attachments.Add(savedAttachment);
             }
         }
 
-        var emailEntity = CreateEmailEntity(message, StatusProcessed);
+        var emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Proposal);
         dbContext.Emails.Add(emailEntity);
+        dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
         logger.LogInformation(
@@ -342,7 +356,8 @@ public class EmailReceivedConsumer(
     }
 
     /// <summary>
-    /// Сохраняет письмо со статусом <c>Error</c> и публикует событие <see cref="AutoReplyRequired"/>,
+    /// Сохраняет письмо со статусом <see cref="EmailStatus.Failed"/> и классификацией
+    /// <see cref="EmailClassification.Error"/>, а также публикует событие <see cref="AutoReplyRequired"/>,
     /// чтобы отправителю был выслан автоответ с указанной причиной (ТЗ §3.2.2).
     /// </summary>
     /// <param name="context">Контекст обработки сообщения.</param>
@@ -354,7 +369,7 @@ public class EmailReceivedConsumer(
         string reason)
     {
         // Файлы не сохраняются: письмо не может быть привязано к закупке либо пришло после срока.
-        dbContext.Emails.Add(CreateEmailEntity(message, StatusError));
+        dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
         await publishEndpoint.Publish(
@@ -368,7 +383,7 @@ public class EmailReceivedConsumer(
 
         logger.LogInformation(
             "Письмо {MessageId} сохранено со статусом {Status}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
-            message.MessageId, StatusError, nameof(AutoReplyRequired), reason, message.From);
+            message.MessageId, EmailStatus.Failed, nameof(AutoReplyRequired), reason, message.From);
     }
 
     /// <summary>
@@ -378,7 +393,8 @@ public class EmailReceivedConsumer(
     /// </summary>
     /// <param name="data">Данные закупки, извлечённые из PDF.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
-    private async Task UpsertProcurementAsync(ProcurementData data, CancellationToken cancellationToken)
+    /// <returns>Сущность добавленной либо обновлённой закупки.</returns>
+    private async Task<ProcurementEntity> UpsertProcurementAsync(ProcurementData data, CancellationToken cancellationToken)
     {
         DateTime now = DateTime.UtcNow;
         string type = data.Type.ToString();
@@ -388,7 +404,7 @@ public class EmailReceivedConsumer(
 
         if (existing is null)
         {
-            dbContext.Procurements.Add(new ProcurementEntity
+            var created = new ProcurementEntity
             {
                 Id = Guid.NewGuid(),
                 Number = data.Number,
@@ -398,13 +414,15 @@ public class EmailReceivedConsumer(
                 State = ProcurementStateOpen,
                 CreatedAt = now,
                 UpdatedAt = now
-            });
+            };
+
+            dbContext.Procurements.Add(created);
 
             logger.LogInformation(
                 "Закупка {ProcurementNumber} добавлена в базу данных (Тип: {Type}, Ответственный: {Responsible}, Срок: {Deadline}).",
                 data.Number, type, data.Responsible, data.Deadline);
 
-            return;
+            return created;
         }
 
         existing.Type = type;
@@ -415,6 +433,8 @@ public class EmailReceivedConsumer(
         logger.LogInformation(
             "Закупка {ProcurementNumber} уже существует. Запись обновлена вместо создания новой (Тип: {Type}).",
             data.Number, type);
+
+        return existing;
     }
 
     /// <summary>
@@ -427,24 +447,31 @@ public class EmailReceivedConsumer(
         || attachment.Name.EndsWith(PdfExtension, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Создаёт сущность письма для записи в БД с заданным статусом обработки.
+    /// Создаёт сущность письма для записи в БД с заданными статусом и классификацией (ТЗ §8).
     /// </summary>
     /// <param name="message">Событие с данными письма.</param>
-    /// <param name="status">Статус обработки письма (например, <see cref="StatusProcessed"/> или <see cref="StatusError"/>).</param>
+    /// <param name="status">Статус обработки письма.</param>
+    /// <param name="classification">Классификация письма.</param>
     /// <returns>Готовая к сохранению сущность письма.</returns>
-    private static EmailEntity CreateEmailEntity(EmailReceived message, string status) => new()
+    private static EmailEntity CreateEmailEntity(
+        EmailReceived message,
+        EmailStatus status,
+        EmailClassification classification) => new()
     {
         MessageId = message.MessageId,
         FromAddress = message.From,
         Subject = message.Subject,
         ReceivedAt = message.ReceivedAt,
         Status = status,
+        Classification = classification,
         ProcessedAt = DateTime.UtcNow
     };
 
     /// <summary>
-    /// Сохраняет одно вложение письма в файловое хранилище.
+    /// Сохраняет одно вложение письма в файловое хранилище и создаёт метаданные вложения (ТЗ §8).
     /// </summary>
+    /// <param name="messageId">Идентификатор письма, к которому относится вложение.</param>
+    /// <param name="procurementId">Идентификатор закупки (если вложение удалось привязать к ней).</param>
     /// <param name="procurementNumber">Номер закупки.</param>
     /// <param name="contractorName">
     /// Доменное имя контрагента-отправителя либо пустая строка для объявления закупки
@@ -453,7 +480,10 @@ public class EmailReceivedConsumer(
     /// <param name="isRebooking">Признак переторжки.</param>
     /// <param name="attachment">Вложение письма.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
-    private async Task SaveAttachmentAsync(
+    /// <returns>Запись вложения, готовая к сохранению в БД.</returns>
+    private async Task<AttachmentEntity> SaveAttachmentAsync(
+        Guid messageId,
+        Guid? procurementId,
         string procurementNumber,
         string contractorName,
         bool isRebooking,
@@ -474,6 +504,18 @@ public class EmailReceivedConsumer(
         logger.LogInformation(
             "Вложение {FileName} письма сохранено по пути {SavedPath}.",
             attachment.Name, savedPath);
+
+        // Метаданные вложения сохраняются в таблице attachments (ТЗ §8).
+        return new AttachmentEntity
+        {
+            Id = Guid.NewGuid(),
+            MessageId = messageId,
+            ProcurementId = procurementId,
+            Contractor = string.IsNullOrWhiteSpace(contractorName) ? null : contractorName,
+            FileName = attachment.Name,
+            StoragePath = savedPath,
+            SavedAt = DateTime.UtcNow
+        };
     }
 
     /// <summary>
