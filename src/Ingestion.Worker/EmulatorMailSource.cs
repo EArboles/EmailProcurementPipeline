@@ -20,6 +20,52 @@ public class EmulatorMailSource : IMailSource
     /// </summary>
     private static readonly TimeSpan DelayBetweenEmails = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Фиксированная дата создания/изменения документов PDF.
+    /// QuestPDF по умолчанию встраивает в PDF текущие дату и время, из-за чего
+    /// повторная генерация того же документа даёт разные байты и, как следствие,
+    /// разные SHA-256 хэши. Это приводит к появлению дубликатов файлов в Storage.Worker
+    /// («documentation (1).pdf» и т.д.). Фиксация метаданных делает генерацию
+    /// детерминированной даже между перезапусками приложения.
+    /// </summary>
+    private static readonly DateTime FixedMetadataDate = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// Кэш байтов PDF-объявления закупки. Генерируется один раз, при последующих
+    /// вызовах используется уже созданный массив — для проверки идемпотентности
+    /// дедупликации по SHA-256.
+    /// </summary>
+    private static readonly Lazy<byte[]> CachedAnnouncementPdf = new(() => CreatePdf(
+        "Объявление закупки",
+        "№ закупки: ЗК-2026-00123",
+        "Ответственный: Иванов И.И.",
+        "Срок подачи: 12.12.2026"));
+
+    /// <summary>
+    /// Кэш байтов PDF-отклика ООО «Ромашка». Генерируется один раз.
+    /// </summary>
+    private static readonly Lazy<byte[]> CachedRomashkaProposalPdf = new(() => CreatePdf(
+        "Коммерческое предложение",
+        "От: ООО Ромашка",
+        "Мы готовы выполнить работы."));
+
+    /// <summary>
+    /// Кэш байтов PDF-отклика ПАО «Лука». Генерируется один раз.
+    /// </summary>
+    private static readonly Lazy<byte[]> CachedLukaProposalPdf = new(() => CreatePdf(
+        "Коммерческое предложение",
+        "От: ПАО Лука",
+        "Мы готовы выполнить работы."));
+
+    /// <summary>
+    /// Статический конструктор: настраивает лицензию QuestPDF один раз за время жизни приложения,
+    /// до первого обращения к кэшированным PDF.
+    /// </summary>
+    static EmulatorMailSource()
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+    }
+
     /// <inheritdoc />
     public async IAsyncEnumerable<EmailReceived> ReadAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -39,15 +85,9 @@ public class EmulatorMailSource : IMailSource
     /// <returns>Последовательность писем <see cref="EmailReceived"/>.</returns>
     private static IEnumerable<EmailReceived> BuildMessages()
     {
-        // Настройка лицензии QuestPDF (один раз за время жизни приложения).
-        QuestPDF.Settings.License = LicenseType.Community;
-
-        // 1. Объявление закупки (от домашнего домена).
-        byte[] announcementPdf = CreatePdf(
-            "Объявление закупки",
-            "№ закупки: ЗК-2026-00123",
-            "Ответственный: Иванов И.И.",
-            "Срок подачи: 12.12.2026");
+        // 1. Объявление закупки (от домашнего домена). Байты берутся из кэша —
+        // повторная генерация не выполняется, содержимое идентично между запусками.
+        byte[] announcementPdf = CachedAnnouncementPdf.Value;
 
         yield return new EmailReceived
         {
@@ -71,11 +111,8 @@ public class EmulatorMailSource : IMailSource
             ]
         };
 
-        // 2. Первый отклик контрагента (ООО Ромашка).
-        byte[] firstProposalPdf = CreatePdf(
-            "Коммерческое предложение",
-            "От: ООО Ромашка",
-            "Мы готовы выполнить работы.");
+        // 2. Первый отклик контрагента (ООО Ромашка). Байты берутся из кэша.
+        byte[] firstProposalPdf = CachedRomashkaProposalPdf.Value;
 
         yield return new EmailReceived
         {
@@ -98,11 +135,8 @@ public class EmulatorMailSource : IMailSource
             ]
         };
 
-        // 3. Второй отклик контрагента (ПАО Лука).
-        byte[] secondProposalPdf = CreatePdf(
-            "Коммерческое предложение",
-            "От: ПАО Лука",
-            "Мы готовы выполнить работы.");
+        // 3. Второй отклик контрагента (ПАО Лука). Байты берутся из кэша.
+        byte[] secondProposalPdf = CachedLukaProposalPdf.Value;
 
         yield return new EmailReceived
         {
@@ -159,6 +193,14 @@ public class EmulatorMailSource : IMailSource
                     }
                 });
             });
-        }).GeneratePdf();
+        })
+        // Фиксируем метаданные, чтобы PDF был побайтово детерминированным:
+        // без этого QuestPDF пишет текущую дату создания/изменения и хэш меняется между запусками.
+        .WithMetadata(new DocumentMetadata
+        {
+            CreationDate = FixedMetadataDate,
+            ModifiedDate = FixedMetadataDate,
+        })
+        .GeneratePdf();
     }
 }
