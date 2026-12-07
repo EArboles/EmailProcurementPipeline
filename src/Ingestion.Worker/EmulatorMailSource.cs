@@ -187,6 +187,24 @@ public class EmulatorMailSource : IMailSource
             ReceivedAt = DateTime.UtcNow,
             Headers = new() { { "Auto-Submitted", "auto-replied" } }
         };
+
+        // 5. Письмо с инструкцией маршрутизации (КИМ). Должно быть перемещено в папку «КИМ»
+        //    и сохранено со статусом Ignored (ТЗ §3.2.4).
+        Guid kimMessageId = Guid.NewGuid();
+
+        yield return new EmailReceived
+        {
+            MessageId = kimMessageId,
+            OccurredAt = DateTime.UtcNow,
+            CorrelationId = kimMessageId.ToString(),
+            From = "secretary@home-domain.local", // От домашнего домена, но не объявление
+            To = ["procurement@home-domain.local"],
+            Subject = "Секретная закупка КИМ",
+            Body = "Просьба передать это письмо в отдел КИМ. Не обрабатывать как закупку.",
+            ReceivedAt = DateTime.UtcNow,
+            Headers = new() { { "Auto-Submitted", "no" } }
+            // Вложений нет, чтобы не мешать проверке
+        };
     }
 
     /// <summary>
