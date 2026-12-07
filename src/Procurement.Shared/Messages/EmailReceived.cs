@@ -13,6 +13,28 @@ public record EmailReceived
     public Guid MessageId { get; init; }
 
     /// <summary>
+    /// Время создания события (в UTC). Устанавливается публикатором в момент публикации
+    /// и используется для расчёта задержек обработки и хронологического анализа (ТЗ §5.2).
+    /// </summary>
+    public DateTime OccurredAt { get; init; }
+
+    /// <summary>
+    /// Идентификатор корреляции для сквозной трассировки письма по всей системе (ТЗ §4.4).
+    /// По умолчанию (если значение не задано) совпадает с <see cref="MessageId"/>,
+    /// что позволяет отследить путь одного письма в логах всех сервисов.
+    /// </summary>
+    public string CorrelationId
+    {
+        get => _correlationId ?? MessageId.ToString();
+        init => _correlationId = value;
+    }
+
+    /// <summary>
+    /// Явно заданный идентификатор корреляции. Если он не заполнен, используется <see cref="MessageId"/>.
+    /// </summary>
+    private readonly string? _correlationId;
+
+    /// <summary>
     /// Адрес отправителя.
     /// </summary>
     public string From { get; init; } = string.Empty;

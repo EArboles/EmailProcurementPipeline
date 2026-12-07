@@ -26,11 +26,18 @@ public class Worker(ILogger<Worker> logger, IBus bus, IMailSource mailSource) : 
         {
             await foreach (EmailReceived message in _mailSource.ReadAsync(stoppingToken))
             {
-                await _bus.Publish(message, stoppingToken);
-                _logger.LogInformation(
-                    "Опубликовано письмо {Subject} (MessageId: {MessageId})",
-                    message.Subject,
-                    message.MessageId);
+                // Сквозная трассировка (ТЗ §4.4): CorrelationId письма помещается в LogContext,
+                // чтобы лог публикации содержал тот же идентификатор, что увидит Storage.Worker.
+                // Имя типа указано полностью: MassTransit содержит собственный класс LogContext.
+                using (Serilog.Context.LogContext.PushProperty("CorrelationId", message.CorrelationId ?? message.MessageId.ToString()))
+                {
+                    await _bus.Publish(message, stoppingToken);
+                    _logger.LogInformation(
+                        "Опубликовано письмо {Subject} (MessageId: {MessageId}, OccurredAt: {OccurredAt})",
+                        message.Subject,
+                        message.MessageId,
+                        message.OccurredAt);
+                }
             }
 
             _logger.LogInformation("Источник писем исчерпан. Ожидание новых писем...");

@@ -12,7 +12,10 @@ HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
 builder.Services.AddSerilog(lc => lc
     .MinimumLevel.Information()
-    .WriteTo.Console()
+    // Обогащение из LogContext: CorrelationId, помещённый через LogContext.PushProperty,
+    // автоматически попадает в каждую строку лога (сквозная трассировка, ТЗ §4.4).
+    .Enrich.FromLogContext()
+    .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}")
 );
 
 // Читаем настройки из appsettings.json

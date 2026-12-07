@@ -88,10 +88,14 @@ public class EmulatorMailSource : IMailSource
         // 1. Объявление закупки (от домашнего домена). Байты берутся из кэша —
         // повторная генерация не выполняется, содержимое идентично между запусками.
         byte[] announcementPdf = CachedAnnouncementPdf.Value;
+        Guid announcementId = Guid.NewGuid();
 
         yield return new EmailReceived
         {
-            MessageId = Guid.NewGuid(),
+            MessageId = announcementId,
+            // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
+            OccurredAt = DateTime.UtcNow,
+            CorrelationId = announcementId.ToString(),
             From = "ivanov@home-domain.local",
             To = ["contractor1@romashka.ru", "contractor2@luka.ru"],
             Cc = ["procurement@home-domain.local"],
@@ -113,10 +117,14 @@ public class EmulatorMailSource : IMailSource
 
         // 2. Первый отклик контрагента (ООО Ромашка). Байты берутся из кэша.
         byte[] firstProposalPdf = CachedRomashkaProposalPdf.Value;
+        Guid firstProposalId = Guid.NewGuid();
 
         yield return new EmailReceived
         {
-            MessageId = Guid.NewGuid(),
+            MessageId = firstProposalId,
+            // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
+            OccurredAt = DateTime.UtcNow,
+            CorrelationId = firstProposalId.ToString(),
             From = "manager@romashka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
@@ -137,10 +145,14 @@ public class EmulatorMailSource : IMailSource
 
         // 3. Второй отклик контрагента (ПАО Лука). Байты берутся из кэша.
         byte[] secondProposalPdf = CachedLukaProposalPdf.Value;
+        Guid secondProposalId = Guid.NewGuid();
 
         yield return new EmailReceived
         {
-            MessageId = Guid.NewGuid(),
+            MessageId = secondProposalId,
+            // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
+            OccurredAt = DateTime.UtcNow,
+            CorrelationId = secondProposalId.ToString(),
             From = "manager@luka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
@@ -160,9 +172,14 @@ public class EmulatorMailSource : IMailSource
         };
 
         // 4. Письмо-робот (автоответ). Должно быть проигнорировано Storage.Worker (ТЗ §3.1.3).
+        Guid autoReplyId = Guid.NewGuid();
+
         yield return new EmailReceived
         {
-            MessageId = Guid.NewGuid(),
+            MessageId = autoReplyId,
+            // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
+            OccurredAt = DateTime.UtcNow,
+            CorrelationId = autoReplyId.ToString(),
             From = "noreply@romashka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Автоответ: Re: Предложение по закупке ЗК-2026-00123",

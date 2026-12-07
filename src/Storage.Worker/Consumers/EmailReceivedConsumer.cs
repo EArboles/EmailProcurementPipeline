@@ -92,45 +92,51 @@ public partial class EmailReceivedConsumer(
     {
         EmailReceived message = context.Message;
 
-        // 0. Защита от петли автоответов (ТЗ §3.1.3): если письмо содержит один из заголовков-маркеров
-        //    автоответа (например, Auto-Submitted со значением, отличным от "no"), это письмо от робота —
-        //    оно не обрабатывается, чтобы избежать взаимной пересылки автоответов.
-        if (IsAutoReply(message.Headers))
+        // Сквозная трассировка (ТЗ §4.4): CorrelationId помещается в LogContext,
+        // поэтому все записи лога, сделанные в рамках обработки этого письма, содержат один и тот же идентификатор.
+        // Имя типа указано полностью: MassTransit содержит собственный класс LogContext.
+        using (Serilog.Context.LogContext.PushProperty("CorrelationId", message.CorrelationId ?? message.MessageId.ToString()))
         {
-            logger.LogWarning(
-                "Письмо {MessageId} от {From} распознано как автоответ робота и будет проигнорировано.",
-                message.MessageId, message.From);
-            return;
+            // 0. Защита от петли автоответов (ТЗ §3.1.3): если письмо содержит один из заголовков-маркеров
+            //    автоответа (например, Auto-Submitted со значением, отличным от "no"), это письмо от робота —
+            //    оно не обрабатывается, чтобы избежать взаимной пересылки автоответов.
+            if (IsAutoReply(message.Headers))
+            {
+                logger.LogWarning(
+                    "Письмо {MessageId} от {From} распознано как автоответ робота и будет проигнорировано.",
+                    message.MessageId, message.From);
+                return;
+            }
+
+            logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
+
+            // 1. Проверка идемпотентности: ищем письмо по MessageId (ТЗ §4.1, §7.4).
+            //    Проверка выполняется ДО сохранения файлов и записи в БД, поэтому повторная доставка
+            //    того же письма не создаёт ни новых файлов, ни дубликатов записей.
+            bool alreadyExists = await dbContext.Emails.AnyAsync(e => e.MessageId == message.MessageId, context.CancellationToken);
+
+            if (alreadyExists)
+            {
+                logger.LogWarning("Письмо {MessageId} уже было обработано ранее. Пропускаем.", message.MessageId);
+                return;
+            }
+
+            // 2. Определяем тип письма по домену отправителя (ТЗ §3.2.1, §3.2.2).
+            string senderDomain = ExtractDomain(message.From);
+            bool isHomeDomain = IsHomeDomain(senderDomain);
+
+            logger.LogInformation(
+                "Письмо {MessageId} получено от домена {SenderDomain}. Тип письма: {EmailKind}.",
+                message.MessageId, senderDomain, isHomeDomain ? "Объявление (домашний домен)" : "Отклик (контрагент)");
+
+            if (isHomeDomain)
+            {
+                await ProcessAnnouncementAsync(context, message);
+                return;
+            }
+
+            await ProcessProposalAsync(context, message);
         }
-
-        logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
-
-        // 1. Проверка идемпотентности: ищем письмо по MessageId (ТЗ §4.1, §7.4).
-        //    Проверка выполняется ДО сохранения файлов и записи в БД, поэтому повторная доставка
-        //    того же письма не создаёт ни новых файлов, ни дубликатов записей.
-        bool alreadyExists = await dbContext.Emails.AnyAsync(e => e.MessageId == message.MessageId, context.CancellationToken);
-
-        if (alreadyExists)
-        {
-            logger.LogWarning("Письмо {MessageId} уже было обработано ранее. Пропускаем.", message.MessageId);
-            return;
-        }
-
-        // 2. Определяем тип письма по домену отправителя (ТЗ §3.2.1, §3.2.2).
-        string senderDomain = ExtractDomain(message.From);
-        bool isHomeDomain = IsHomeDomain(senderDomain);
-
-        logger.LogInformation(
-            "Письмо {MessageId} получено от домена {SenderDomain}. Тип письма: {EmailKind}.",
-            message.MessageId, senderDomain, isHomeDomain ? "Объявление (домашний домен)" : "Отклик (контрагент)");
-
-        if (isHomeDomain)
-        {
-            await ProcessAnnouncementAsync(context, message);
-            return;
-        }
-
-        await ProcessProposalAsync(context, message);
     }
 
     /// <summary>
