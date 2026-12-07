@@ -166,7 +166,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             _dbContext,
             _fileStorageMock.Object,
             _pdfParserMock.Object,
-            Options.Create(new MailSettings { HomeDomain = HomeDomain }),
+            Options.Create(new MailSettings
+            {
+                HomeDomain = HomeDomain,
+                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"]
+            }),
             _publishEndpointMock.Object);
 
     /// <summary>
@@ -796,5 +800,65 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         VerifyAutoReplyNeverPublished();
         Assert.Equal(0, await _dbContext.Emails.CountAsync());
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+    }
+
+    /// <summary>
+    /// Защита от петли автоответов: письмо от робота с заголовком <c>Auto-Submitted: auto-replied</c>
+    /// полностью игнорируется — не сохраняется в БД, не публикует автоответ (ТЗ §3.1.3).
+    /// </summary>
+    [Fact]
+    public async Task Consume_AutoReplyFromRobot_IsIgnoredWithoutProcessing()
+    {
+        // Arrange: отклик по существующей закупке, но с заголовком автоответа.
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateProposal(
+                messageId,
+                $"Предложение по закупке {ProcurementNumber}",
+                CreateAttachment("proposal.pdf", "Коммерческое предложение")) with
+        {
+            From = "noreply@romashka.ru",
+            Headers = new() { { "Auto-Submitted", "auto-replied" } }
+        };
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо проигнорировано целиком — файлы не сохранены, в БД ничего не записано.
+        VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
+        _pdfParserMock.Verify(
+            parser => parser.ParseAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        Assert.Equal(0, await _dbContext.Emails.CountAsync());
+    }
+
+    /// <summary>
+    /// Заголовок <c>Auto-Submitted: no</c> означает письмо от человека, а не автоответ:
+    /// такое письмо обрабатывается как обычно (ТЗ §3.1.3).
+    /// </summary>
+    [Fact]
+    public async Task Consume_MessageWithAutoSubmittedNo_IsProcessedNormally()
+    {
+        // Arrange: объявление с заголовком Auto-Submitted: no.
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+                messageId,
+                $"Объявление закупки {ProcurementNumber}",
+                CreateAttachment("documentation.pdf", "PDF-документация закупки")) with
+        {
+            Headers = new() { { "Auto-Submitted", "no" } }
+        };
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо обработано, сохранено со статусом Processed.
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(StatusProcessed, entity.Status);
+        VerifyAutoReplyNeverPublished();
     }
 }

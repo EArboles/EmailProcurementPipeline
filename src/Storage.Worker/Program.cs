@@ -39,6 +39,7 @@ builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<EmailReceivedConsumer>(); // Регистрируем нашего "слушателя"
     x.AddConsumer<EmailReceivedConsumerFault>(); // Обработчик ошибок (Fault Consumer) для DLQ
+    x.AddConsumer<AutoReplyConsumer>(); // Обработчик события автоответа (ТЗ §3.2.2)
 
     x.UsingRabbitMq((context, cfg) =>
     {

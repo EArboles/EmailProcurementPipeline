@@ -37,8 +37,12 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         {
             MessageId = Guid.NewGuid(),
             From = "ivanov@home-domain.local",
+            To = ["contractor1@romashka.ru", "contractor2@luka.ru"],
+            Cc = ["procurement@home-domain.local"],
             Subject = "Объявление закупки ЗК-2026-00123",
+            Body = "Направляем документацию по закупке ЗК-2026-00123.",
             ReceivedAt = DateTime.UtcNow,
+            Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
                 new EmailAttachment
@@ -61,8 +65,11 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         {
             MessageId = Guid.NewGuid(),
             From = "manager@romashka.ru",
+            To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
+            Body = "Направляем коммерческое предложение по закупке.",
             ReceivedAt = DateTime.UtcNow,
+            Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
                 new EmailAttachment
@@ -85,8 +92,11 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         {
             MessageId = Guid.NewGuid(),
             From = "manager@luka.ru",
+            To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
+            Body = "Направляем коммерческое предложение по закупке.",
             ReceivedAt = DateTime.UtcNow,
+            Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
                 new EmailAttachment
@@ -99,23 +109,39 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
             ]
         };
 
-        // 3. Отправляем объявление
+        // 3. Генерируем письмо-робот (автоответ). Оно должно быть проигнорировано Storage.Worker (ТЗ §3.1.3).
+        var autoReplyMessage = new EmailReceived
+        {
+            MessageId = Guid.NewGuid(),
+            From = "noreply@romashka.ru",
+            To = ["procurement@home-domain.local"],
+            Subject = "Автоответ: Re: Предложение по закупке ЗК-2026-00123",
+            Body = "Это автоматическое сообщение. Пожалуйста, не отвечайте на него.",
+            ReceivedAt = DateTime.UtcNow,
+            Headers = new() { { "Auto-Submitted", "auto-replied" } }
+        };
+
+        // 5. Отправляем объявление
         await bus.Publish(announcementMessage, stoppingToken);
         logger.LogInformation("Отправлено объявление закупки (MessageId: {MessageId})", announcementMessage.MessageId);
 
         // Ждем 2 секунды, чтобы объявление успело обработаться до отклика
         await Task.Delay(2000, stoppingToken);
 
-        // 4. Отправляем отклик
+        // 6. Отправляем первый отклик
         await bus.Publish(firstProposalMessage, stoppingToken);
         logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", firstProposalMessage.MessageId);
 
-// Ждем 2 секунды, чтобы объявление успело обработаться до отклика
+        // Ждем 2 секунды, чтобы отклик успел обработаться
         await Task.Delay(2000, stoppingToken);
 
-        // 4. Отправляем отклик
+        // 7. Отправляем второй отклик
         await bus.Publish(secondProposalMessage, stoppingToken);
         logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", secondProposalMessage.MessageId);
+
+        // 8. Отправляем письмо-робот — оно должно быть проигнорировано обработчиком (ТЗ §3.1.3)
+        await bus.Publish(autoReplyMessage, stoppingToken);
+        logger.LogInformation("Отправлено письмо-робот (MessageId: {MessageId})", autoReplyMessage.MessageId);
 
         // Больше ничего не делаем, просто ждем
         await Task.Delay(Timeout.Infinite, stoppingToken);

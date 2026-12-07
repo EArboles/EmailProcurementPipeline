@@ -92,6 +92,17 @@ public partial class EmailReceivedConsumer(
     {
         EmailReceived message = context.Message;
 
+        // 0. Защита от петли автоответов (ТЗ §3.1.3): если письмо содержит один из заголовков-маркеров
+        //    автоответа (например, Auto-Submitted со значением, отличным от "no"), это письмо от робота —
+        //    оно не обрабатывается, чтобы избежать взаимной пересылки автоответов.
+        if (IsAutoReply(message.Headers))
+        {
+            logger.LogWarning(
+                "Письмо {MessageId} от {From} распознано как автоответ робота и будет проигнорировано.",
+                message.MessageId, message.From);
+            return;
+        }
+
         logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
 
         // 1. Проверка идемпотентности: ищем письмо по MessageId (ТЗ §4.1, §7.4).
@@ -505,6 +516,49 @@ public partial class EmailReceivedConsumer(
         }
 
         return string.Equals(senderDomain, homeDomain, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Определяет, является ли письмо автоответом робота (ТЗ §3.1.3).
+    /// Проверяет наличие заголовков из <see cref="MailSettings.AutoReplyHeaderNames"/>.
+    /// Заголовок <c>Auto-Submitted</c> со значением <c>no</c> означает, что письмо создано человеком,
+    /// поэтому не считается автоответом; любое иное значение (в том числе <c>auto-replied</c> или пустое) —
+    /// признак робота.
+    /// </summary>
+    /// <param name="headers">Заголовки письма.</param>
+    /// <returns><c>true</c>, если письмо распознано как автоответ робота.</returns>
+    private bool IsAutoReply(Dictionary<string, string>? headers)
+    {
+        if (headers is null || headers.Count == 0)
+        {
+            return false;
+        }
+
+        List<string> headerNames = mailOptions.Value.AutoReplyHeaderNames;
+        if (headerNames is null || headerNames.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (string headerName in headerNames)
+        {
+            KeyValuePair<string, string> header = headers.FirstOrDefault(
+                h => string.Equals(h.Key, headerName, StringComparison.OrdinalIgnoreCase));
+
+            // У отсутствующего заголовка ключ будет null — пропускаем.
+            if (string.IsNullOrEmpty(header.Key))
+            {
+                continue;
+            }
+
+            // "no" — письмо сформировано человеком, не автоответ.
+            if (!string.Equals(header.Value?.Trim(), "no", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
