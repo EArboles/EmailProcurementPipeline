@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 using Storage.Worker.Configuration;
@@ -31,6 +32,11 @@ namespace Storage.Worker.Consumers;
 /// Настройки обработки закупок: регулярное выражение номера и ключевое слово переторжки (ТЗ §6, §7.2).
 /// </param>
 /// <param name="publishEndpoint">Публикация событий (например, <see cref="AutoReplyRequired"/>).</param>
+/// <param name="routingOptions">
+/// Инструкции по маршрутизации писем (ТЗ §3.2.4): список правил «условие → действие».
+/// Если письмо совпадает с инструкцией, оно игнорируется и перемещается в указанную папку.
+/// </param>
+/// <param name="mailRouter">Маршрутизатор писем (<see cref="IMailRouter"/>), перемещающий письма в папки.</param>
 public class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     StorageDbContext dbContext,
@@ -38,7 +44,9 @@ public class EmailReceivedConsumer(
     IPdfParserService pdfParser,
     IOptions<MailSettings> mailOptions,
     IOptions<ProcurementSettings> procurementOptions,
-    IPublishEndpoint publishEndpoint) : IConsumer<EmailReceived>
+    IPublishEndpoint publishEndpoint,
+    IOptions<RoutingSettings> routingOptions,
+    IMailRouter mailRouter) : IConsumer<EmailReceived>
 {
     /// <summary>
     /// Шаблон регулярного выражения по умолчанию для извлечения номера закупки (ТЗ §6),
@@ -113,6 +121,16 @@ public class EmailReceivedConsumer(
                 return;
             }
 
+            // 0.1. Инструкции по маршрутизации (ТЗ §3.2.4): если тема/тело письма содержит заданный
+            //      литерал (например, «КИМ», «[АРХИВ]», «[СПАМ]»), письмо не обрабатывается как закупка,
+            //      а сохраняется со статусом Ignored и перемещается в указанную папку.
+            RoutingInstruction? routingInstruction = MatchRoutingInstruction(message);
+            if (routingInstruction is not null)
+            {
+                await ApplyRoutingInstructionAsync(context, message, routingInstruction);
+                return;
+            }
+
             logger.LogInformation("Получено сообщение {MessageId}. Проверка на дубликат...", message.MessageId);
 
             // 1. Проверка идемпотентности: ищем письмо по MessageId (ТЗ §4.1, §7.4).
@@ -143,6 +161,97 @@ public class EmailReceivedConsumer(
             await ProcessProposalAsync(context, message);
         }
     }
+
+    /// <summary>
+    /// Ищет первую инструкцию маршрутизации (ТЗ §3.2.4), условие которой совпадает с письмом.
+    /// Сравнение <see cref="RoutingInstruction.MatchText"/> с темой и/или телом выполняется
+    /// без учёта регистра. Инструкции проверяются в порядке их объявления в конфигурации.
+    /// </summary>
+    /// <param name="message">Событие с данными письма.</param>
+    /// <returns>Первая совпавшая инструкция либо <c>null</c>, если совпадений нет.</returns>
+    private RoutingInstruction? MatchRoutingInstruction(EmailReceived message)
+    {
+        List<RoutingInstruction> instructions = routingOptions.Value.Instructions;
+        if (instructions is null || instructions.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (RoutingInstruction instruction in instructions)
+        {
+            if (string.IsNullOrWhiteSpace(instruction.MatchText))
+            {
+                continue;
+            }
+
+            bool matches = instruction.MatchField?.Trim().ToLowerInvariant() switch
+            {
+                "subject" => ContainsText(message.Subject, instruction.MatchText),
+                "body" => ContainsText(message.Body, instruction.MatchText),
+                "both" => ContainsText(message.Subject, instruction.MatchText)
+                          || ContainsText(message.Body, instruction.MatchText),
+                _ => false
+            };
+
+            if (matches)
+            {
+                return instruction;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Применяет инструкцию маршрутизации к письму (ТЗ §3.2.4): сохраняет письмо со статусом
+    /// <see cref="EmailStatus.Ignored"/> и классификацией <see cref="EmailClassification.Instruction"/>,
+    /// затем перемещает его в целевую папку через <see cref="IMailRouter"/>. Как и для обычной обработки,
+    /// перед сохранением проверяется идемпотентность по <c>MessageId</c> (ТЗ §4.1, §7.4).
+    /// </summary>
+    /// <param name="context">Контекст обработки сообщения.</param>
+    /// <param name="message">Событие с данными письма.</param>
+    /// <param name="instruction">Совпавшая инструкция маршрутизации.</param>
+    private async Task ApplyRoutingInstructionAsync(
+        ConsumeContext<EmailReceived> context,
+        EmailReceived message,
+        RoutingInstruction instruction)
+    {
+        // Идемпотентность: повторная доставка того же письма не должна приводить к повторному
+        // сохранению и повторному перемещению (ТЗ §4.1, §7.4).
+        bool alreadyExists = await dbContext.Emails.AnyAsync(
+            entity => entity.MessageId == message.MessageId, context.CancellationToken);
+
+        if (alreadyExists)
+        {
+            logger.LogWarning(
+                "Письмо {MessageId} уже было обработано ранее. Пропускаем инструкцию {InstructionName}.",
+                message.MessageId, instruction.Name);
+            return;
+        }
+
+        // Письмо содержит инструкцию: оно не обрабатывается как закупка, сохраняется как Ignored/Instruction.
+        dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Ignored, EmailClassification.Instruction));
+        await dbContext.SaveChangesAsync(context.CancellationToken);
+
+        // Перемещение оригинала в целевую папку почтового ящика (для MVP — эмуляция с логированием).
+        await mailRouter.MoveToFolderAsync(message.MessageId, instruction.Folder, context.CancellationToken);
+
+        logger.LogInformation(
+            "Письмо {MessageId} соответствует инструкции маршрутизации {InstructionName}. " +
+            "Перемещено в папку {FolderName}, сохранено со статусом {Status} и классификацией {Classification}.",
+            message.MessageId, instruction.Name, instruction.Folder,
+            EmailStatus.Ignored, EmailClassification.Instruction);
+    }
+
+    /// <summary>
+    /// Проверяет, содержит ли строка указанный текст без учёта регистра.
+    /// </summary>
+    /// <param name="source">Проверяемая строка (тема или тело письма).</param>
+    /// <param name="matchText">Искомый литерал.</param>
+    /// <returns><c>true</c>, если строка содержит искомый текст.</returns>
+    private static bool ContainsText(string? source, string matchText) =>
+        !string.IsNullOrWhiteSpace(source)
+        && source.Contains(matchText, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Обрабатывает письмо-объявление закупки от домашнего домена (ТЗ §3.2.1, §3.2.3):

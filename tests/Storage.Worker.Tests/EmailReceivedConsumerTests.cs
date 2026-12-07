@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 using Storage.Worker.Configuration;
@@ -90,6 +91,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private readonly Mock<IPublishEndpoint> _publishEndpointMock = new();
 
     /// <summary>
+    /// Мок маршрутизатора писем (используется для проверки перемещения в папку, ТЗ §3.2.4).
+    /// </summary>
+    private readonly Mock<IMailRouter> _mailRouterMock = new();
+
+    /// <summary>
     /// Создаёт изолированный InMemory-контекст БД и настраивает моки по умолчанию:
     /// парсер PDF успешно извлекает данные закупки, файловое хранилище возвращает путь,
     /// публикация событий завершается успешно.
@@ -112,6 +118,10 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
         _publishEndpointMock
             .Setup(endpoint => endpoint.Publish(It.IsAny<AutoReplyRequired>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _mailRouterMock
+            .Setup(router => router.MoveToFolderAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
     }
 
@@ -167,7 +177,16 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 NumberSources = ["Subject", "Pdf"],
                 RebookingKeyword = "Переторжка"
             }),
-            _publishEndpointMock.Object);
+            _publishEndpointMock.Object,
+            Options.Create(new RoutingSettings
+            {
+                Instructions =
+                [
+                    new RoutingInstruction { Name = "КИМ", MatchField = "Both", MatchText = "КИМ", Action = "MoveToFolder", Folder = "КИМ" },
+                    new RoutingInstruction { Name = "Архив", MatchField = "Subject", MatchText = "[АРХИВ]", Action = "MoveToFolder", Folder = "Архив" }
+                ]
+            }),
+            _mailRouterMock.Object);
 
     /// <summary>
     /// Создаёт мок <see cref="ConsumeContext{T}"/> для переданного сообщения.
@@ -873,6 +892,49 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         // Assert: письмо обработано, сохранено со статусом Processed.
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(EmailStatus.Processed, entity.Status);
+        VerifyAutoReplyNeverPublished();
+    }
+
+    /// <summary>
+    /// Инструкция маршрутизации «КИМ» (ТЗ §3.2.4): письмо, в теме или теле которого есть литерал «КИМ»,
+    /// не обрабатывается как закупка, сохраняется со статусом <c>Ignored</c> и классификацией <c>Instruction</c>,
+    /// закупка не создаётся, вложения не сохраняются, вызывается <see cref="IMailRouter.MoveToFolderAsync"/>.
+    /// </summary>
+    [Fact]
+    public async Task Consume_KimInstruction_IsIgnoredAndMovedToKimFolder()
+    {
+        // Arrange: письмо с «КИМ» в теле (MatchField = Both), с PDF-вложением и номером закупки в теме —
+        // без инструкции маршрутизации оно было бы обработано как объявление закупки.
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+                messageId,
+                $"Объявление закупки {ProcurementNumber}",
+                CreateAttachment("documentation.pdf", "PDF-документация закупки")) with
+        {
+            Body = "Просьба передать письмо в отдел КИМ."
+        };
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо перемещено в папку «КИМ».
+        _mailRouterMock.Verify(
+            router => router.MoveToFolderAsync(
+                It.Is<Guid>(id => id == messageId),
+                It.Is<string>(folder => folder == "КИМ"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // Assert: письмо сохранено как Ignored/Instruction, закупка не создана, вложения/автоответ не сохранены.
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Ignored, entity.Status);
+        Assert.Equal(EmailClassification.Instruction, entity.Classification);
+
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+        Assert.Equal(0, await _dbContext.Attachments.CountAsync());
+        VerifyAttachmentNeverSaved();
         VerifyAutoReplyNeverPublished();
     }
 }

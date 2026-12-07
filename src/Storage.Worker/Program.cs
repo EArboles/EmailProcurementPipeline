@@ -3,6 +3,7 @@ using Storage.Worker.Consumers;
 using Serilog;
 using Storage.Worker;
 using Procurement.Shared.Configuration;
+using Procurement.Shared.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Storage.Worker.Configuration;
 using Storage.Worker.Data;
@@ -40,6 +41,18 @@ builder.Services.AddScoped<IPdfParserService, PdfParserService>();
 
 // Настройки обработки закупок: regex номера и ключевое слово переторжки (ТЗ §6, §7.2).
 builder.Services.Configure<ProcurementSettings>(builder.Configuration.GetSection("Procurement"));
+
+// Инструкции по маршрутизации писем (ТЗ §3.2.4): список правил «условие → действие» из секции
+// "RoutingInstructions". Секция задаёт массив, поэтому он вручную загружается в RoutingSettings.Instructions.
+builder.Services.Configure<RoutingSettings>(options =>
+{
+    options.Instructions = builder.Configuration
+        .GetSection("RoutingInstructions")
+        .Get<List<RoutingInstruction>>() ?? [];
+});
+
+// Заглушка маршрутизатора писем (MVP): перемещение лишь логируется (ТЗ §3.2.4).
+builder.Services.AddScoped<IMailRouter, EmulatorMailRouter>();
 
 builder.Services.AddMassTransit(x =>
 {
