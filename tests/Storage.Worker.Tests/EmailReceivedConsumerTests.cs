@@ -171,6 +171,12 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 HomeDomain = HomeDomain,
                 AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"]
             }),
+            Options.Create(new ProcurementSettings
+            {
+                NumberRegex = @"\b[А-ЯA-Z]{2,4}-\d{4}-\d{3,6}\b",
+                NumberSources = ["Subject", "Pdf"],
+                RebookingKeyword = "Переторжка"
+            }),
             _publishEndpointMock.Object);
 
     /// <summary>

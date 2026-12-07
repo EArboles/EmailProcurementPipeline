@@ -27,24 +27,39 @@ namespace Storage.Worker.Consumers;
 /// <param name="fileStorageService">Сервис сохранения вложений в файловое хранилище.</param>
 /// <param name="pdfParser">Сервис извлечения данных о закупке из PDF-документации.</param>
 /// <param name="mailOptions">Настройки почты (домен домашней почты).</param>
+/// <param name="procurementOptions">
+/// Настройки обработки закупок: регулярное выражение номера и ключевое слово переторжки (ТЗ §6, §7.2).
+/// </param>
 /// <param name="publishEndpoint">Публикация событий (например, <see cref="AutoReplyRequired"/>).</param>
-public partial class EmailReceivedConsumer(
+public class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     StorageDbContext dbContext,
     IFileStorageService fileStorageService,
     IPdfParserService pdfParser,
     IOptions<MailSettings> mailOptions,
+    IOptions<ProcurementSettings> procurementOptions,
     IPublishEndpoint publishEndpoint) : IConsumer<EmailReceived>
 {
     /// <summary>
-    /// Ключевое слово, по наличию которого в теме письма определяется переторжка (ТЗ §3.2.3, §7.1).
+    /// Шаблон регулярного выражения по умолчанию для извлечения номера закупки (ТЗ §6),
+    /// используется, если <see cref="ProcurementSettings.NumberRegex"/> в конфигурации не задан.
     /// </summary>
-    private const string RebookingKeyword = "Переторжка";
+    private const string DefaultProcurementNumberRegex = @"\b[А-ЯA-Z]{2,4}-\d{4}-\d{3,6}\b";
 
     /// <summary>
     /// Значение номера закупки по умолчанию, если номер не удалось извлечь из темы письма.
     /// </summary>
     private const string DefaultProcurementNumber = "Без-номера";
+
+    /// <summary>
+    /// Скомпилированное регулярное выражение для извлечения номера закупки,
+    /// построенное из <see cref="ProcurementSettings.NumberRegex"/> (ТЗ §6).
+    /// </summary>
+    private readonly Regex _procurementNumberRegex = new(
+        string.IsNullOrWhiteSpace(procurementOptions.Value.NumberRegex)
+            ? DefaultProcurementNumberRegex
+            : procurementOptions.Value.NumberRegex,
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
     /// Статус письма, успешно обработанного.
@@ -221,7 +236,7 @@ public partial class EmailReceivedConsumer(
 
         // 6. Признак переторжки: тип из PDF либо ключевое слово в теме письма (ТЗ §3.2.3, §7.2).
         bool isRebooking = procurementData?.Type == ProcurementType.Rebooking
-            || message.Subject.Contains(RebookingKeyword, StringComparison.OrdinalIgnoreCase);
+            || IsRebookingByKeyword(message.Subject);
 
         // 7. Сохранение файлов в корень папки закупки: {Год}/{Номер}/имя_файла
         //    (для переторжки — {Год}/{Номер}/Переторжка/имя_файла), ТЗ §7.2.
@@ -467,15 +482,31 @@ public partial class EmailReceivedConsumer(
     /// </summary>
     /// <param name="subject">Тема письма.</param>
     /// <returns>Номер закупки или значение по умолчанию.</returns>
-    private static string ExtractProcurementNumber(string subject)
+    private string ExtractProcurementNumber(string subject)
     {
         if (string.IsNullOrWhiteSpace(subject))
         {
             return DefaultProcurementNumber;
         }
 
-        Match match = ProcurementNumberRegex().Match(subject);
+        Match match = _procurementNumberRegex.Match(subject);
         return match.Success ? match.Value : DefaultProcurementNumber;
+    }
+
+    /// <summary>
+    /// Определяет, относится ли письмо к переторжке по ключевому слову в теме (ТЗ §3.2.3, §7.2).
+    /// Ключевое слово берётся из <see cref="ProcurementSettings.RebookingKeyword"/>;
+    /// если оно не задано, признак переторжки в теме не определяется.
+    /// </summary>
+    /// <param name="subject">Тема письма.</param>
+    /// <returns><c>true</c>, если тема письма содержит ключевое слово переторжки.</returns>
+    private bool IsRebookingByKeyword(string subject)
+    {
+        string keyword = procurementOptions.Value.RebookingKeyword;
+
+        return !string.IsNullOrWhiteSpace(keyword)
+            && !string.IsNullOrWhiteSpace(subject)
+            && subject.Contains(keyword, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -566,10 +597,4 @@ public partial class EmailReceivedConsumer(
 
         return false;
     }
-
-    /// <summary>
-    /// Регулярное выражение для извлечения номера закупки из темы письма (аналог <c>Procurement.NumberRegex</c> из ТЗ §6).
-    /// </summary>
-    [GeneratedRegex(@"\b[А-ЯA-Z]{2,4}-\d{4}-\d{3,6}\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ProcurementNumberRegex();
 }

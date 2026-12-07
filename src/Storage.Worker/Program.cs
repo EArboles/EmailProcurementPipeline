@@ -38,6 +38,9 @@ builder.Services.Configure<MailSettings>(builder.Configuration.GetSection("Mail"
 builder.Services.Configure<PdfParsingSettings>(builder.Configuration.GetSection("PdfParsing"));
 builder.Services.AddScoped<IPdfParserService, PdfParserService>();
 
+// Настройки обработки закупок: regex номера и ключевое слово переторжки (ТЗ §6, §7.2).
+builder.Services.Configure<ProcurementSettings>(builder.Configuration.GetSection("Procurement"));
+
 builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<EmailReceivedConsumer>(); // Регистрируем нашего "слушателя"
