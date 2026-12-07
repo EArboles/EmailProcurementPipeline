@@ -22,11 +22,50 @@ namespace Storage.Worker.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Storage.Worker.Data.Entities.AttachmentEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Contractor")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ProcurementId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SavedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("StoragePath")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId", "FileName")
+                        .IsUnique()
+                        .HasDatabaseName("IX_attachments_message_id_file_name");
+
+                    b.ToTable("attachments", (string)null);
+                });
+
             modelBuilder.Entity("Storage.Worker.Data.Entities.EmailEntity", b =>
                 {
                     b.Property<Guid>("MessageId")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Classification")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<string>("FromAddress")
                         .IsRequired()
@@ -88,6 +127,17 @@ namespace Storage.Worker.Migrations
                         .HasDatabaseName("IX_procurements_number");
 
                     b.ToTable("procurements", (string)null);
+                });
+
+            modelBuilder.Entity("Storage.Worker.Data.Entities.AttachmentEntity", b =>
+                {
+                    b.HasOne("Storage.Worker.Data.Entities.EmailEntity", "Email")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Email");
                 });
 #pragma warning restore 612, 618
         }

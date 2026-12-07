@@ -26,9 +26,14 @@ public class EmailEntity
     public string Subject { get; set; } = string.Empty;
 
     /// <summary>
-    /// Статус обработки (Processed, Failed и т.д.).
+    /// Статус обработки письма (ТЗ §8). По умолчанию — <see cref="EmailStatus.Received"/>.
     /// </summary>
-    public string Status { get; set; } = "Processed";
+    public EmailStatus Status { get; set; } = EmailStatus.Received;
+
+    /// <summary>
+    /// Классификация письма (ТЗ §8). По умолчанию — <see cref="EmailClassification.Unknown"/>.
+    /// </summary>
+    public EmailClassification Classification { get; set; } = EmailClassification.Unknown;
 
     /// <summary>
     /// Дата получения.
