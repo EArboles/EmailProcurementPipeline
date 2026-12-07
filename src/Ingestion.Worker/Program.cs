@@ -2,6 +2,7 @@ using MassTransit;
 using Serilog;
 using Ingestion.Worker;
 using Procurement.Shared.Configuration;
+using Procurement.Shared.Interfaces;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
@@ -27,6 +28,11 @@ builder.Services.AddMassTransit(x =>
         });
     });
 });
+
+// --- РЕГИСТРАЦИЯ АБСТРАКЦИЙ ПОЧТОВОГО ИСТОЧНИКА (ТЗ §3.1.1) ---
+// MVP: используется эмулятор. Для реального Exchange/Outlook достаточно подменить реализации.
+builder.Services.AddSingleton<IMailSource, EmulatorMailSource>();
+builder.Services.AddSingleton<IMailRouter, EmulatorMailRouter>();
 
 builder.Services.AddHostedService<Worker>();
 
