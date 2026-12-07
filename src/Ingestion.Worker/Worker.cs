@@ -29,15 +29,15 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         // 1. Генерируем объявление закупки (от домашнего домена)
         byte[] announcementPdf = CreatePdf(
             "Объявление закупки",
-            "№ закупки: ЗК-2024-00123",
+            "№ закупки: ЗК-2026-00123",
             "Ответственный: Иванов И.И.",
-            "Срок подачи: 01.12.2026");
+            "Срок подачи: 12.12.2026");
 
         var announcementMessage = new EmailReceived
         {
             MessageId = Guid.NewGuid(),
             From = "ivanov@home-domain.local",
-            Subject = "Объявление закупки ЗК-2024-00123",
+            Subject = "Объявление закупки ЗК-2026-00123",
             ReceivedAt = DateTime.UtcNow,
             Attachments =
             [
@@ -52,16 +52,16 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         };
 
         // 2. Генерируем отклик контрагента
-        byte[] proposalPdf = CreatePdf(
+        byte[] firstProposalPdf = CreatePdf(
             "Коммерческое предложение",
             "От: ООО Ромашка",
             "Мы готовы выполнить работы.");
 
-        var proposalMessage = new EmailReceived
+        var firstProposalMessage = new EmailReceived
         {
             MessageId = Guid.NewGuid(),
             From = "manager@romashka.ru",
-            Subject = "Предложение по закупке ЗК-2024-00123",
+            Subject = "Re: Предложение по закупке ЗК-2026-00123",
             ReceivedAt = DateTime.UtcNow,
             Attachments =
             [
@@ -69,8 +69,32 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
                 {
                     Name = "proposal.pdf",
                     ContentType = "application/pdf",
-                    SizeBytes = proposalPdf.Length,
-                    Content = proposalPdf
+                    SizeBytes = firstProposalPdf.Length,
+                    Content = firstProposalPdf
+                }
+            ]
+        };
+
+          // 2. Генерируем отклик контрагента
+        byte[] secondProposalPdf = CreatePdf(
+            "Коммерческое предложение",
+            "От: ПАО Лука",
+            "Мы готовы выполнить работы.");
+
+        var secondProposalMessage = new EmailReceived
+        {
+            MessageId = Guid.NewGuid(),
+            From = "manager@luka.ru",
+            Subject = "Re: Предложение по закупке ЗК-2026-00123",
+            ReceivedAt = DateTime.UtcNow,
+            Attachments =
+            [
+                new EmailAttachment
+                {
+                    Name = "proposal.pdf",
+                    ContentType = "application/pdf",
+                    SizeBytes = secondProposalPdf.Length,
+                    Content = secondProposalPdf
                 }
             ]
         };
@@ -83,8 +107,15 @@ public class Worker(ILogger<Worker> logger, IBus bus) : BackgroundService
         await Task.Delay(2000, stoppingToken);
 
         // 4. Отправляем отклик
-        await bus.Publish(proposalMessage, stoppingToken);
-        logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", proposalMessage.MessageId);
+        await bus.Publish(firstProposalMessage, stoppingToken);
+        logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", firstProposalMessage.MessageId);
+
+// Ждем 2 секунды, чтобы объявление успело обработаться до отклика
+        await Task.Delay(2000, stoppingToken);
+
+        // 4. Отправляем отклик
+        await bus.Publish(secondProposalMessage, stoppingToken);
+        logger.LogInformation("Отправлен отклик контрагента (MessageId: {MessageId})", secondProposalMessage.MessageId);
 
         // Больше ничего не делаем, просто ждем
         await Task.Delay(Timeout.Infinite, stoppingToken);
