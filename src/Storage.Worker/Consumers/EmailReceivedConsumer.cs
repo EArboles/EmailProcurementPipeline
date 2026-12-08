@@ -376,6 +376,26 @@ public class EmailReceivedConsumer(
         logger.LogInformation(
             "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status}.",
             message.MessageId, emailEntity.Status);
+
+        // 9. Публикация события ProcurementAnnounced для Reporting.Worker (ТЗ §3.3.1, §5.2).
+        //    Публикуется только когда закупка успешно сохранена в БД (UpsertProcurementAsync),
+        //    чтобы подписчик гарантированно определил номер и срок закупки.
+        if (procurement is not null)
+        {
+            await publishEndpoint.Publish(
+                new ProcurementAnnounced
+                {
+                    ProcurementNumber = procurement.Number,
+                    Deadline = procurement.Deadline,
+                    OccurredAt = DateTime.UtcNow,
+                    CorrelationId = message.CorrelationId
+                },
+                context.CancellationToken);
+
+            logger.LogInformation(
+                "Опубликовано событие {EventName} по закупке {ProcurementNumber}.",
+                nameof(ProcurementAnnounced), procurement.Number);
+        }
     }
 
     /// <summary>
