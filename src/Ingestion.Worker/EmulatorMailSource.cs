@@ -18,7 +18,7 @@ public class EmulatorMailSource : IMailSource
     /// <summary>
     /// Задержка между письмами, чтобы эмулировать реальное поступление почты.
     /// </summary>
-    private static readonly TimeSpan DelayBetweenEmails = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DelayBetweenEmails = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Фиксированная дата создания/изменения документов PDF.
