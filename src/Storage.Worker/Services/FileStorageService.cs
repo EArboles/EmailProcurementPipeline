@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
+
 using Storage.Worker.Configuration;
 
 namespace Storage.Worker.Services;
@@ -31,9 +32,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
         ArgumentNullException.ThrowIfNull(fileStream);
 
         if (string.IsNullOrWhiteSpace(options.Value.RootPath))
-        {
             throw new InvalidOperationException("Не задан корневой путь хранилища 'Storage:RootPath'.");
-        }
 
         string year = ResolveYear(procurementNumber);
         string safeProcurementNumber = SanitizePathSegment(procurementNumber);
@@ -45,24 +44,20 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
         //   переторжка — {Год}/{Номер}/Переторжка/[{Контрагент}/]имя_файла.
         // Подкаталог "Переторжка" добавляется только при isRebooking == true,
         // чтобы вложения первичной закупки и переторжки не смешивались (§7.2).
-        var segments = new List<string>
-        {
+        List<string> segments =
+        [
             options.Value.RootPath,
             year,
             safeProcurementNumber,
-        };
+        ];
 
         if (isRebooking)
-        {
             segments.Add(RebookingFolderName);
-        }
 
         // Пустой contractorName означает, что файл сохраняется в корень папки закупки
         // (вложения письма-объявления), поэтому папка контрагента не создаётся.
         if (!string.IsNullOrWhiteSpace(contractorName))
-        {
             segments.Add(SanitizePathSegment(contractorName));
-        }
 
         string directory = Path.Combine([.. segments]);
 
@@ -95,9 +90,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
 
         // FileMode.CreateNew гарантирует, что существующий файл не будет перезаписан.
         await using (FileStream target = new(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
             await fileStream.CopyToAsync(target, cancellationToken);
-        }
 
         logger.LogInformation(
             "Вложение {FileName} сохранено по пути {FullPath} (Переторжка: {IsRebooking}).",
@@ -119,16 +112,12 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     private static async Task<bool> HasSameContentAsync(string path, Stream incoming, CancellationToken cancellationToken)
     {
         if (!incoming.CanSeek)
-        {
             // Без возможности перемотать поток сравнить содержимое нельзя — считаем файлы разными.
             return false;
-        }
 
         byte[] existingHash;
         await using (FileStream source = new(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
             existingHash = await ComputeHashAsync(source, cancellationToken);
-        }
 
         incoming.Position = 0;
         byte[] incomingHash = await ComputeHashAsync(incoming, cancellationToken);
@@ -148,7 +137,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     /// <returns>Хэш потока в виде массива байтов.</returns>
     private static async Task<byte[]> ComputeHashAsync(Stream stream, CancellationToken cancellationToken)
     {
-        using var sha256 = SHA256.Create();
+        using SHA256 sha256 = SHA256.Create();
         return await sha256.ComputeHashAsync(stream, cancellationToken);
     }
 
@@ -170,9 +159,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
             string candidate = Path.Combine(directory, $"{stem} ({index}){extension}");
 
             if (!File.Exists(candidate))
-            {
                 return candidate;
-            }
         }
 
         string timestamped = Path.Combine(directory, $"{stem}_{DateTime.UtcNow:yyyyMMdd_HHmmss}{extension}");
@@ -199,9 +186,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     private static string SanitizePathSegment(string segment)
     {
         if (string.IsNullOrWhiteSpace(segment))
-        {
             return "_";
-        }
 
         char[] invalidChars = Path.GetInvalidFileNameChars();
         string cleaned = string.Concat(segment.Select(c => invalidChars.Contains(c) ? '_' : c)).Trim();

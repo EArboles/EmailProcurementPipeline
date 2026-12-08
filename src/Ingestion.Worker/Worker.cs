@@ -1,4 +1,5 @@
 using MassTransit;
+
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 

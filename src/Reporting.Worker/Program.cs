@@ -1,14 +1,16 @@
-using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Procurement.Data;
-using Procurement.Shared.Configuration;
+
+using MassTransit;
+using Serilog;
 using Quartz;
 using QuestPDF.Drawing;
 using QuestPDF.Infrastructure;
+
+using Procurement.Data;
+using Procurement.Shared.Configuration;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
 using Reporting.Worker.Jobs;
-using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
@@ -35,9 +37,7 @@ foreach (string arialFontFileName in new[] { "arial.ttf", "arialbd.ttf" })
     string arialFontPath = Path.Combine(systemFontsDirectory, arialFontFileName);
 
     if (!File.Exists(arialFontPath))
-    {
         continue;
-    }
 
     using FileStream arialFontStream = File.OpenRead(arialFontPath);
     FontManager.RegisterFontFromStream(arialFontStream);
@@ -69,10 +69,9 @@ builder.Services.AddQuartz(quartz =>
     // (IServiceScopeFactory, IOptions, ILogger), поэтому фабрика Quartz по умолчанию не подходит.
     quartz.UseMicrosoftDependencyInjectionJobFactory();
 
-    var reportJobKey = new JobKey(nameof(ProcurementReportJob));
+    JobKey reportJobKey = new(nameof(ProcurementReportJob));
 
-    quartz
-        .AddJob<ProcurementReportJob>(options => options.WithIdentity(reportJobKey))
+    quartz.AddJob<ProcurementReportJob>(options => options.WithIdentity(reportJobKey))
         .AddTrigger(trigger => trigger
             .ForJob(reportJobKey)
             .WithIdentity($"{nameof(ProcurementReportJob)}-trigger")

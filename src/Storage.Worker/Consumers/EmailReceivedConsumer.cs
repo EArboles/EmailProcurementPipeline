@@ -1,12 +1,14 @@
 using System.Text.RegularExpressions;
-using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+
+using MassTransit;
+
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
-using Procurement.Data;
-using Procurement.Data.Entities;
 using Storage.Worker.Configuration;
 using Storage.Worker.Models;
 using Storage.Worker.Services;
@@ -173,16 +175,12 @@ public class EmailReceivedConsumer(
     {
         List<RoutingInstruction> instructions = routingOptions.Value.Instructions;
         if (instructions is null || instructions.Count == 0)
-        {
             return null;
-        }
 
         foreach (RoutingInstruction instruction in instructions)
         {
             if (string.IsNullOrWhiteSpace(instruction.MatchText))
-            {
                 continue;
-            }
 
             bool matches = instruction.MatchField?.Trim().ToLowerInvariant() switch
             {
@@ -194,9 +192,7 @@ public class EmailReceivedConsumer(
             };
 
             if (matches)
-            {
                 return instruction;
-            }
         }
 
         return null;
@@ -310,16 +306,12 @@ public class EmailReceivedConsumer(
         //    Возвращённая сущность нужна, чтобы связать вложения с закупкой (procurement_id, ТЗ §8).
         ProcurementEntity? procurement = null;
         if (procurementData is not null)
-        {
             procurement = await UpsertProcurementAsync(procurementData, context.CancellationToken);
-        }
 
         // 4. Определяем итоговый номер закупки: приоритет у PDF, затем тема письма.
         string? effectiveNumber = procurementData?.Number;
         if (string.IsNullOrWhiteSpace(effectiveNumber) && subjectNumber != DefaultProcurementNumber)
-        {
             effectiveNumber = subjectNumber;
-        }
 
         // 5. Если номера нет ни в PDF, ни в теме — это ошибка, сохраняем письмо как Failed/Error.
         //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
@@ -368,7 +360,7 @@ public class EmailReceivedConsumer(
         }
 
         // 8. Только после успешного сохранения файлов фиксируем письмо, закупку и метаданные вложений в БД.
-        var emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Announcement);
+        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Announcement);
         dbContext.Emails.Add(emailEntity);
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
@@ -474,7 +466,7 @@ public class EmailReceivedConsumer(
             }
         }
 
-        var emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Proposal);
+        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Proposal);
         dbContext.Emails.Add(emailEntity);
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
@@ -533,7 +525,7 @@ public class EmailReceivedConsumer(
 
         if (existing is null)
         {
-            var created = new ProcurementEntity
+            ProcurementEntity created = new()
             {
                 Id = Guid.NewGuid(),
                 Number = data.Number,
@@ -586,15 +578,15 @@ public class EmailReceivedConsumer(
         EmailReceived message,
         EmailStatus status,
         EmailClassification classification) => new()
-    {
-        MessageId = message.MessageId,
-        FromAddress = message.From,
-        Subject = message.Subject,
-        ReceivedAt = message.ReceivedAt,
-        Status = status,
-        Classification = classification,
-        ProcessedAt = DateTime.UtcNow
-    };
+        {
+            MessageId = message.MessageId,
+            FromAddress = message.From,
+            Subject = message.Subject,
+            ReceivedAt = message.ReceivedAt,
+            Status = status,
+            Classification = classification,
+            ProcessedAt = DateTime.UtcNow
+        };
 
     /// <summary>
     /// Сохраняет одно вложение письма в файловое хранилище и создаёт метаданные вложения (ТЗ §8).
@@ -620,7 +612,7 @@ public class EmailReceivedConsumer(
         CancellationToken cancellationToken)
     {
         // Содержимое вложения приходит как byte[] (в JSON — base64), поэтому оборачиваем его в поток.
-        using var stream = new MemoryStream(attachment.Content ?? []);
+        using MemoryStream stream = new(attachment.Content ?? []);
 
         string savedPath = await fileStorageService.SaveAttachmentAsync(
             procurementNumber,
@@ -656,9 +648,7 @@ public class EmailReceivedConsumer(
     private string ExtractProcurementNumber(string subject)
     {
         if (string.IsNullOrWhiteSpace(subject))
-        {
             return DefaultProcurementNumber;
-        }
 
         Match match = _procurementNumberRegex.Match(subject);
         return match.Success ? match.Value : DefaultProcurementNumber;
@@ -691,9 +681,7 @@ public class EmailReceivedConsumer(
     private static string ExtractDomain(string emailAddress)
     {
         if (string.IsNullOrWhiteSpace(emailAddress))
-        {
             return string.Empty;
-        }
 
         string trimmed = emailAddress.Trim().TrimEnd('>').Trim();
         int atIndex = trimmed.LastIndexOf('@');
@@ -738,15 +726,11 @@ public class EmailReceivedConsumer(
     private bool IsAutoReply(Dictionary<string, string>? headers)
     {
         if (headers is null || headers.Count == 0)
-        {
             return false;
-        }
 
         List<string> headerNames = mailOptions.Value.AutoReplyHeaderNames;
         if (headerNames is null || headerNames.Count == 0)
-        {
             return false;
-        }
 
         foreach (string headerName in headerNames)
         {
@@ -755,15 +739,11 @@ public class EmailReceivedConsumer(
 
             // У отсутствующего заголовка ключ будет null — пропускаем.
             if (string.IsNullOrEmpty(header.Key))
-            {
                 continue;
-            }
 
             // "no" — письмо сформировано человеком, не автоответ.
             if (!string.Equals(header.Value?.Trim(), "no", StringComparison.OrdinalIgnoreCase))
-            {
                 return true;
-            }
         }
 
         return false;

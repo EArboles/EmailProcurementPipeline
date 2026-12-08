@@ -2,10 +2,12 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
-using Storage.Worker.Configuration;
-using Storage.Worker.Models;
+
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
+
+using Storage.Worker.Configuration;
+using Storage.Worker.Models;
 
 namespace Storage.Worker.Services;
 
@@ -94,7 +96,7 @@ public sealed class PdfParserService(
             using PdfDocument document = PdfDocument.Open(pdfContent);
 
             // PdfPig работает синхронно, поэтому токен проверяем между страницами.
-            var pagesText = new List<string>(document.NumberOfPages);
+            List<string> pagesText = new List<string>(document.NumberOfPages);
 
             foreach (Page page in document.GetPages())
             {
@@ -113,9 +115,7 @@ public sealed class PdfParserService(
         }
 
         if (string.IsNullOrWhiteSpace(text))
-        {
             return (null, "PDF-документ не содержит текстового слоя (например, отсканирован как изображение).");
-        }
 
         return (text, null);
     }
@@ -129,7 +129,7 @@ public sealed class PdfParserService(
     /// <returns>Текст страницы, где слова разделены пробелами, а строки — переводом строки.</returns>
     private static string ExtractPageText(Page page)
     {
-        var builder = new StringBuilder();
+        StringBuilder builder = new StringBuilder();
         double? previousLineTop = null;
 
         foreach (Word word in page.GetWords())
@@ -185,7 +185,7 @@ public sealed class PdfParserService(
             DateOnly? deadline = ParseDeadline(deadlineValue, template.Name);
             ProcurementType type = ResolveType(settings, text);
 
-            var data = new ProcurementData
+            ProcurementData data = new()
             {
                 Number = number.Trim(),
                 Responsible = responsible.Trim(),
@@ -219,9 +219,7 @@ public sealed class PdfParserService(
     {
         if (!template.Fields.TryGetValue(fieldName, out PdfFieldPattern? pattern)
             || string.IsNullOrWhiteSpace(pattern.Regex))
-        {
             return null;
-        }
 
         Match match;
 
@@ -246,9 +244,7 @@ public sealed class PdfParserService(
         }
 
         if (!match.Success)
-        {
             return null;
-        }
 
         string value = ResolveMatchValue(match);
 
@@ -266,9 +262,7 @@ public sealed class PdfParserService(
         Group namedGroup = match.Groups[ValueGroupName];
 
         if (namedGroup.Success)
-        {
             return namedGroup.Value;
-        }
 
         return match.Groups.Count > 1 ? match.Groups[1].Value : match.Value;
     }
@@ -285,14 +279,10 @@ public sealed class PdfParserService(
     private DateOnly? ParseDeadline(string? value, string templateName)
     {
         if (string.IsNullOrWhiteSpace(value))
-        {
             return null;
-        }
 
         if (DateOnly.TryParseExact(value.Trim(), DeadlineFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly deadline))
-        {
             return deadline;
-        }
 
         logger.LogWarning(
             "Не удалось распознать срок подачи заявок '{DeadlineValue}' по шаблону {TemplateName}. Поле будет пустым.",

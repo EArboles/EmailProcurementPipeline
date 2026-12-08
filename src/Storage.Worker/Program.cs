@@ -1,12 +1,14 @@
+using Microsoft.EntityFrameworkCore;
+
 using MassTransit;
-using Procurement.Data;
-using Storage.Worker.Consumers;
 using Serilog;
-using Storage.Worker;
+
+using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
-using Microsoft.EntityFrameworkCore;
+using Storage.Worker;
 using Storage.Worker.Configuration;
+using Storage.Worker.Consumers;
 using Storage.Worker.Services;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);

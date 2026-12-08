@@ -1,14 +1,16 @@
 using System.Text;
-using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+
+using MassTransit;
 using Moq;
+
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
-using Procurement.Data;
-using Procurement.Data.Entities;
 using Storage.Worker.Configuration;
 using Storage.Worker.Consumers;
 using Storage.Worker.Models;
@@ -102,7 +104,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// </summary>
     public EmailReceivedConsumerTests()
     {
-        var options = new DbContextOptionsBuilder<ProcurementDbContext>()
+        DbContextOptions<ProcurementDbContext> options = new DbContextOptionsBuilder<ProcurementDbContext>()
             .UseInMemoryDatabase($"EmailReceivedConsumerTests_{Guid.NewGuid():N}")
             .Options;
 
@@ -182,8 +184,22 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             {
                 Instructions =
                 [
-                    new RoutingInstruction { Name = "КИМ", MatchField = "Both", MatchText = "КИМ", Action = "MoveToFolder", Folder = "КИМ" },
-                    new RoutingInstruction { Name = "Архив", MatchField = "Subject", MatchText = "[АРХИВ]", Action = "MoveToFolder", Folder = "Архив" }
+                    new RoutingInstruction 
+                    { 
+                        Name = "КИМ", 
+                        MatchField = "Both", 
+                        MatchText = "КИМ", 
+                        Action = "MoveToFolder", 
+                        Folder = "КИМ" 
+                    },
+                    new RoutingInstruction 
+                    { 
+                        Name = "Архив", 
+                        MatchField = "Subject", 
+                        MatchText = "[АРХИВ]", 
+                        Action = "MoveToFolder", 
+                        Folder = "Архив" 
+                    }
                 ]
             }),
             _mailRouterMock.Object);
@@ -197,7 +213,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private static Mock<ConsumeContext<T>> CreateConsumeContext<T>(T message)
         where T : class
     {
-        var contextMock = new Mock<ConsumeContext<T>>();
+        Mock<ConsumeContext<T>> contextMock = new();
         contextMock.SetupGet(context => context.Message).Returns(message);
         contextMock.SetupGet(context => context.CancellationToken).Returns(CancellationToken.None);
         return contextMock;
@@ -339,7 +355,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback((string _, string _, bool _, Stream stream, string _, CancellationToken _) =>
             {
-                using var copy = new MemoryStream();
+                using MemoryStream copy = new MemoryStream();
                 stream.CopyTo(copy);
                 savedContent = copy.ToArray();
             })

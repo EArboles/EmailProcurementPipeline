@@ -1,5 +1,6 @@
 using MassTransit;
 using Serilog;
+
 using Ingestion.Worker;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;

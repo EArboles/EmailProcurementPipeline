@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+
 using Storage.Worker.Configuration;
 using Storage.Worker.Services;
 
@@ -32,7 +33,7 @@ public sealed class FileStorageServiceTests : IDisposable
         // чтобы покрыть сценарий создания директорий с нуля.
         _rootPath = Path.Combine(Path.GetTempPath(), "FileStorageServiceTests", Guid.NewGuid().ToString("N"));
 
-        var options = Options.Create(new StorageSettings { RootPath = _rootPath });
+        IOptions<StorageSettings> options = Options.Create(new StorageSettings { RootPath = _rootPath });
 
         // Настоящий логгер в юнит-тестах не нужен — используем NullLogger.
         _service = new FileStorageService(options, NullLogger<FileStorageService>.Instance);
@@ -75,10 +76,10 @@ public sealed class FileStorageServiceTests : IDisposable
         const string contractorName = "ООО Ромашка";
         const string fileName = "proposal.pdf";
         const string content = "содержимое предложения";
-        var expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, contractorName, fileName);
+        string expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, contractorName, fileName);
 
         // Act
-        await using var stream = CreateStream(content);
+        await using MemoryStream stream = CreateStream(content);
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: false, stream, fileName);
 
@@ -98,11 +99,11 @@ public sealed class FileStorageServiceTests : IDisposable
         const string procurementNumber = "ЗК-2024-00123";
         const string contractorName = "ООО Ромашка";
         const string fileName = "proposal.pdf";
-        var expectedPath = Path.Combine(
+        string expectedPath = Path.Combine(
             _rootPath, "2024", procurementNumber, "Переторжка", contractorName, fileName);
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: true, stream, fileName);
 
@@ -123,13 +124,13 @@ public sealed class FileStorageServiceTests : IDisposable
         const string fileName = "proposal.pdf";
 
         // Act
-        await using (var primaryStream = CreateStream("первичная"))
+        await using (MemoryStream primaryStream = CreateStream("первичная"))
         {
             await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: false, primaryStream, fileName);
         }
 
-        await using (var rebookingStream = CreateStream("переторжка"))
+        await using (MemoryStream rebookingStream = CreateStream("переторжка"))
         {
             await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: true, rebookingStream, fileName);
@@ -155,11 +156,11 @@ public sealed class FileStorageServiceTests : IDisposable
         const string procurementNumber = "ЗК-2024-00123";
         const string contractorName = "ООО Ромашка";
         const string fileName = "file/name.pdf";
-        var expectedPath = Path.Combine(
+        string expectedPath = Path.Combine(
             _rootPath, "2024", procurementNumber, contractorName, "file_name.pdf");
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: false, stream, fileName);
 
@@ -179,11 +180,11 @@ public sealed class FileStorageServiceTests : IDisposable
         const string procurementNumber = "ЗК-2024-00123";
         const string contractorName = "ООО:Ромашка";
         const string fileName = "proposal.pdf";
-        var expectedPath = Path.Combine(
+        string expectedPath = Path.Combine(
             _rootPath, "2024", procurementNumber, "ООО_Ромашка", fileName);
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: false, stream, fileName);
 
@@ -209,7 +210,7 @@ public sealed class FileStorageServiceTests : IDisposable
         Assert.False(Directory.Exists(expectedDirectory));
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: false, stream, fileName);
 
@@ -230,10 +231,10 @@ public sealed class FileStorageServiceTests : IDisposable
         // Arrange
         const string procurementNumber = "ЗК-2024-00123";
         const string fileName = "documentation.pdf";
-        var expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, fileName);
+        string expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, fileName);
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, contractorName, isRebooking: false, stream, fileName);
 
@@ -251,10 +252,10 @@ public sealed class FileStorageServiceTests : IDisposable
         // Arrange
         const string procurementNumber = "ЗК-2024-00123";
         const string fileName = "documentation.pdf";
-        var expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, "Переторжка", fileName);
+        string expectedPath = Path.Combine(_rootPath, "2024", procurementNumber, "Переторжка", fileName);
 
         // Act
-        await using var stream = CreateStream();
+        await using MemoryStream stream = CreateStream();
         string actualPath = await _service.SaveAttachmentAsync(
             procurementNumber, string.Empty, isRebooking: true, stream, fileName);
 
@@ -278,17 +279,17 @@ public sealed class FileStorageServiceTests : IDisposable
         const string secondContent = "вторая версия документа";
 
         string directory = Path.Combine(_rootPath, "2024", procurementNumber, contractorName);
-        var expectedSecondPath = Path.Combine(directory, "proposal (1).pdf");
+        string expectedSecondPath = Path.Combine(directory, "proposal (1).pdf");
 
         // Act
-        await using (var firstStream = CreateStream(firstContent))
+        await using (MemoryStream firstStream = CreateStream(firstContent))
         {
             await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: false, firstStream, fileName);
         }
 
         string actualSecondPath;
-        await using (var secondStream = CreateStream(secondContent))
+        await using (MemoryStream secondStream = CreateStream(secondContent))
         {
             actualSecondPath = await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: false, secondStream, fileName);
@@ -315,18 +316,18 @@ public sealed class FileStorageServiceTests : IDisposable
         const string content = "одинаковое содержимое";
 
         string directory = Path.Combine(_rootPath, "2024", procurementNumber, contractorName);
-        var expectedPath = Path.Combine(directory, fileName);
+        string expectedPath = Path.Combine(directory, fileName);
 
         // Act
         string firstPath;
-        await using (var firstStream = CreateStream(content))
+        await using (MemoryStream firstStream = CreateStream(content))
         {
             firstPath = await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: false, firstStream, fileName);
         }
 
         string secondPath;
-        await using (var secondStream = CreateStream(content))
+        await using (MemoryStream secondStream = CreateStream(content))
         {
             secondPath = await _service.SaveAttachmentAsync(
                 procurementNumber, contractorName, isRebooking: false, secondStream, fileName);

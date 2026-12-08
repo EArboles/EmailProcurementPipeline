@@ -42,7 +42,7 @@ public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<Procureme
 
         Console.WriteLine($"Procurement.Data: строка подключения для миграций: '{connectionString}'");
 
-        var optionsBuilder = new DbContextOptionsBuilder<ProcurementDbContext>();
+        DbContextOptionsBuilder<ProcurementDbContext> optionsBuilder = new();
         optionsBuilder.UseNpgsql(connectionString);
 
         return new ProcurementDbContext(optionsBuilder.Options);
@@ -57,18 +57,14 @@ public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<Procureme
         string? fromEnvironment = Environment.GetEnvironmentVariable(ConnectionStringEnvironmentVariable);
 
         if (!string.IsNullOrWhiteSpace(fromEnvironment))
-        {
             return fromEnvironment;
-        }
 
         foreach (string directory in CandidateDirectories())
         {
             string? fromConfiguration = ReadConnectionString(directory);
 
             if (!string.IsNullOrWhiteSpace(fromConfiguration))
-            {
                 return fromConfiguration;
-            }
         }
 
         return FallbackConnectionString;
@@ -95,9 +91,7 @@ public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<Procureme
     private static string? ReadConnectionString(string directory)
     {
         if (!Directory.Exists(directory))
-        {
             return null;
-        }
 
         IConfigurationRoot configuration = new ConfigurationBuilder()
             .SetBasePath(directory)

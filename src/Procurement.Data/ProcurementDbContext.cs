@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+
 using Procurement.Data.Entities;
 
 namespace Procurement.Data;
