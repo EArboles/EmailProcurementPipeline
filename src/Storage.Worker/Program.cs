@@ -1,4 +1,5 @@
 using MassTransit;
+using Procurement.Data;
 using Storage.Worker.Consumers;
 using Serilog;
 using Storage.Worker;
@@ -6,7 +7,6 @@ using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Storage.Worker.Configuration;
-using Storage.Worker.Data;
 using Storage.Worker.Services;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
@@ -25,7 +25,9 @@ RabbitMqSettings rabbitSettings = builder.Configuration
     .Get<RabbitMqSettings>() ?? throw new InvalidOperationException("Секция 'RabbitMq' не найдена в конфигурации.");
 
 string connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Секция 'ConnectionStrings' не найдена в конфигурации.");
-builder.Services.AddDbContext<StorageDbContext>(options =>
+
+// Единый контекст БД из проекта Procurement.Data: письма, закупки, вложения и отчёты в одной БД (ТЗ §8).
+builder.Services.AddDbContext<ProcurementDbContext>(options =>
     options.UseNpgsql(connectionString));
 
 // Настройки файлового хранилища через Options Pattern и сервис сохранения вложений.

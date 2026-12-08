@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace Storage.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Сущность для хранения метаданных входящего письма.

@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
-namespace Storage.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Сущность вложения письма (таблица <c>attachments</c>, ТЗ §8).

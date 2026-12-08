@@ -2,18 +2,21 @@
 using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
-using Storage.Worker.Data;
+using Procurement.Data;
 
 #nullable disable
 
-namespace Storage.Worker.Migrations
+namespace Procurement.Data.Migrations
 {
-    [DbContext(typeof(StorageDbContext))]
-    partial class StorageDbContextModelSnapshot : ModelSnapshot
+    [DbContext(typeof(ProcurementDbContext))]
+    [Migration("20261208053059_AddCombinedDb")]
+    partial class AddCombinedDb
     {
-        protected override void BuildModel(ModelBuilder modelBuilder)
+        /// <inheritdoc />
+        protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
@@ -22,7 +25,7 @@ namespace Storage.Worker.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("Storage.Worker.Data.Entities.AttachmentEntity", b =>
+            modelBuilder.Entity("Procurement.Data.Entities.AttachmentEntity", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
@@ -57,7 +60,7 @@ namespace Storage.Worker.Migrations
                     b.ToTable("attachments", (string)null);
                 });
 
-            modelBuilder.Entity("Storage.Worker.Data.Entities.EmailEntity", b =>
+            modelBuilder.Entity("Procurement.Data.Entities.EmailEntity", b =>
                 {
                     b.Property<Guid>("MessageId")
                         .ValueGeneratedOnAdd()
@@ -90,7 +93,7 @@ namespace Storage.Worker.Migrations
                     b.ToTable("emails", (string)null);
                 });
 
-            modelBuilder.Entity("Storage.Worker.Data.Entities.ProcurementEntity", b =>
+            modelBuilder.Entity("Procurement.Data.Entities.ProcurementEntity", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
@@ -129,9 +132,35 @@ namespace Storage.Worker.Migrations
                     b.ToTable("procurements", (string)null);
                 });
 
-            modelBuilder.Entity("Storage.Worker.Data.Entities.AttachmentEntity", b =>
+            modelBuilder.Entity("Procurement.Data.Entities.ReportEntity", b =>
                 {
-                    b.HasOne("Storage.Worker.Data.Entities.EmailEntity", "Email")
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProcurementNumber")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReportPath")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProcurementNumber")
+                        .IsUnique()
+                        .HasDatabaseName("IX_reports_procurement_number");
+
+                    b.ToTable("reports", (string)null);
+                });
+
+            modelBuilder.Entity("Procurement.Data.Entities.AttachmentEntity", b =>
+                {
+                    b.HasOne("Procurement.Data.Entities.EmailEntity", "Email")
                         .WithMany()
                         .HasForeignKey("MessageId")
                         .OnDelete(DeleteBehavior.Cascade)

@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Procurement.Data\Procurement.Data.csproj" />
     <ProjectReference Include="..\..\src\Storage.Worker\Storage.Worker.csproj" />
   </ItemGroup>
 

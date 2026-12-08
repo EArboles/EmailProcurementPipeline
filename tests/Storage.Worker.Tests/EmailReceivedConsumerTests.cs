@@ -7,10 +7,10 @@ using Moq;
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Storage.Worker.Configuration;
 using Storage.Worker.Consumers;
-using Storage.Worker.Data;
-using Storage.Worker.Data.Entities;
 using Storage.Worker.Models;
 using Storage.Worker.Services;
 
@@ -73,7 +73,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// <summary>
     /// Контекст БД EF Core InMemory, уникальная база для каждого экземпляра теста.
     /// </summary>
-    private readonly StorageDbContext _dbContext;
+    private readonly ProcurementDbContext _dbContext;
 
     /// <summary>
     /// Мок сервиса файлового хранилища.
@@ -102,11 +102,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// </summary>
     public EmailReceivedConsumerTests()
     {
-        var options = new DbContextOptionsBuilder<StorageDbContext>()
+        var options = new DbContextOptionsBuilder<ProcurementDbContext>()
             .UseInMemoryDatabase($"EmailReceivedConsumerTests_{Guid.NewGuid():N}")
             .Options;
 
-        _dbContext = new StorageDbContext(options);
+        _dbContext = new ProcurementDbContext(options);
 
         SetupParserResult(ParseStatus.Success);
 

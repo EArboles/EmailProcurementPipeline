@@ -5,9 +5,9 @@ using Microsoft.Extensions.Options;
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Storage.Worker.Configuration;
-using Storage.Worker.Data;
-using Storage.Worker.Data.Entities;
 using Storage.Worker.Models;
 using Storage.Worker.Services;
 
@@ -39,7 +39,7 @@ namespace Storage.Worker.Consumers;
 /// <param name="mailRouter">Маршрутизатор писем (<see cref="IMailRouter"/>), перемещающий письма в папки.</param>
 public class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
-    StorageDbContext dbContext,
+    ProcurementDbContext dbContext,
     IFileStorageService fileStorageService,
     IPdfParserService pdfParser,
     IOptions<MailSettings> mailOptions,

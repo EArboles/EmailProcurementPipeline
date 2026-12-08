@@ -1,4 +1,4 @@
-namespace Storage.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Статус обработки входящего письма (ТЗ §8, столбец <c>status</c>).

@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace Reporting.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Сущность сформированного отчёта (таблица <c>reports</c>, ТЗ §8).

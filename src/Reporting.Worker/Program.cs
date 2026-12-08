@@ -1,11 +1,11 @@
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Procurement.Data;
 using Procurement.Shared.Configuration;
 using QuestPDF.Infrastructure;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
 using Reporting.Worker.Consumers;
-using Reporting.Worker.Data;
 using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
@@ -29,7 +29,7 @@ RabbitMqSettings rabbitSettings = builder.Configuration
 string connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Секция 'ConnectionStrings' не найдена в конфигурации.");
 
-builder.Services.AddDbContext<ReportingDbContext>(options =>
+builder.Services.AddDbContext<ProcurementDbContext>(options =>
     options.UseNpgsql(connectionString));
 
 // Настройки файлового хранилища закупок (корневой путь).

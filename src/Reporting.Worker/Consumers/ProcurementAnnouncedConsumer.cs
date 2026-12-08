@@ -7,9 +7,9 @@ using Procurement.Shared.Messages;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Reporting.Worker.Configuration;
-using Reporting.Worker.Data;
-using Reporting.Worker.Data.Entities;
 
 namespace Reporting.Worker.Consumers;
 
@@ -24,7 +24,7 @@ namespace Reporting.Worker.Consumers;
 /// <param name="reportingOptions">Настройки Reporting.Worker (корневой путь хранилища).</param>
 public partial class ProcurementAnnouncedConsumer(
     ILogger<ProcurementAnnouncedConsumer> logger,
-    ReportingDbContext dbContext,
+    ProcurementDbContext dbContext,
     IOptions<ReportingSettings> reportingOptions) : IConsumer<ProcurementAnnounced>
 {
     /// <summary>

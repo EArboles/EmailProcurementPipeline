@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace Storage.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Сущность закупки (таблица <c>procurements</c>, ТЗ §8).

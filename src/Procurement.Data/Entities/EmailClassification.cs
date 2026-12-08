@@ -1,4 +1,4 @@
-namespace Storage.Worker.Data.Entities;
+namespace Procurement.Data.Entities;
 
 /// <summary>
 /// Классификация входящего письма (ТЗ §8, столбец <c>classification</c>).
