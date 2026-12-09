@@ -39,9 +39,7 @@ public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<Procureme
     public ProcurementDbContext CreateDbContext(string[] args)
     {
         string connectionString = ResolveConnectionString();
-
-        Console.WriteLine($"Procurement.Data: строка подключения для миграций: '{connectionString}'");
-
+        
         DbContextOptionsBuilder<ProcurementDbContext> optionsBuilder = new();
         optionsBuilder.UseNpgsql(connectionString);
 
