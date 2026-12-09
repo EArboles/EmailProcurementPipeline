@@ -2,10 +2,7 @@ using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
-using QuestPDF.Fluent;
-using QuestPDF.Helpers;
-using QuestPDF.Infrastructure;
-
+using Procurement.Testing;
 using Storage.Worker.Configuration;
 using Storage.Worker.Models;
 using Storage.Worker.Services;
@@ -14,8 +11,8 @@ namespace Storage.Worker.Tests;
 
 /// <summary>
 /// Юнит-тесты для <see cref="PdfParserService"/>.
-/// PDF-документ генерируется в памяти библиотекой QuestPDF, а разбор выполняется
-/// по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
+/// PDF-документ генерируется в памяти общим тестовым хелпером <see cref="PdfTestHelper"/>,
+/// а разбор выполняется по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
 /// </summary>
 public sealed class PdfParserServiceTests
 {
@@ -51,11 +48,6 @@ public sealed class PdfParserServiceTests
     private const string Responsible = "Иванов И.И.";
 
     /// <summary>
-    /// Настраивает бесплатную лицензию QuestPDF (обязательна перед генерацией документа).
-    /// </summary>
-    static PdfParserServiceTests() => QuestPDF.Settings.License = LicenseType.Community;
-
-    /// <summary>
     /// Создаёт тестируемый сервис с настройками по умолчанию и <see cref="NullLogger{T}"/>.
     /// </summary>
     /// <returns>Экземпляр <see cref="PdfParserService"/>.</returns>
@@ -86,29 +78,6 @@ public sealed class PdfParserServiceTests
     };
 
     /// <summary>
-    /// Генерирует простой PDF-документ в памяти: каждая переданная строка выводится отдельной строкой.
-    /// </summary>
-    /// <param name="lines">Строки текста документа.</param>
-    /// <returns>Содержимое PDF-файла.</returns>
-    private static byte[] CreatePdf(params string[] lines) =>
-        Document.Create(container =>
-        {
-            container.Page(page =>
-            {
-                page.Size(PageSizes.A4);
-                page.Margin(40);
-
-                page.Content().Column(column =>
-                {
-                    foreach (string line in lines)
-                    {
-                        column.Item().Text(line);
-                    }
-                });
-            });
-        }).GeneratePdf();
-
-    /// <summary>
     /// Успешный парсинг: в документе есть все поля — возвращается статус <see cref="ParseStatus.Success"/>
     /// с номером, ответственным, сроком и типом <see cref="ProcurementType.Primary"/>.
     /// </summary>
@@ -116,7 +85,7 @@ public sealed class PdfParserServiceTests
     public async Task ParseAsync_DocumentWithAllFields_ReturnsSuccessWithParsedData()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             "Объявление закупки",
             $"№ закупки: {ProcurementNumber}",
             $"Ответственный: {Responsible}",
@@ -144,7 +113,7 @@ public sealed class PdfParserServiceTests
     public async Task ParseAsync_DocumentWithoutRequiredFields_ReturnsNoDataFound()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             "Документ без данных о закупке",
             "Просто текст, который не содержит обязательных полей.");
 
@@ -186,7 +155,7 @@ public sealed class PdfParserServiceTests
     public async Task ParseAsync_DocumentWithRebookingKeyword_ReturnsRebookingType()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             $"Переторжка по закупке {ProcurementNumber}",
             $"№ закупки: {ProcurementNumber}",
             $"Ответственный: {Responsible}",
