@@ -1,0 +1,232 @@
+using Procurement.Shared.Messages;
+using Procurement.Shared.Models;
+
+namespace Ingestion.Worker.Tests;
+
+/// <summary>
+/// Юнит-тесты для <see cref="EmulatorMailSource"/>.
+/// Проверяют состав и порядок писем, служебные заголовки, уникальность <c>MessageId</c>,
+/// сквозную корреляцию и детерминизм PDF-вложений между вызовами источника.
+/// Задержка между письмами задаётся нулевой, чтобы тесты выполнялись быстро.
+/// </summary>
+public sealed class EmulatorMailSourceTests
+{
+    /// <summary>
+    /// Тема письма-объявления закупки.
+    /// </summary>
+    private const string AnnouncementSubject = "Объявление закупки ЗК-2026-00123";
+
+    /// <summary>
+    /// Тема письма-отклика контрагента.
+    /// </summary>
+    private const string ProposalSubject = "Re: Предложение по закупке ЗК-2026-00123";
+
+    /// <summary>
+    /// Тема письма-автоответа робота.
+    /// </summary>
+    private const string AutoReplySubject = "Автоответ: Re: Предложение по закупке ЗК-2026-00123";
+
+    /// <summary>
+    /// Тема письма с инструкцией маршрутизации «КИМ».
+    /// </summary>
+    private const string KimSubject = "Секретная закупка КИМ";
+
+    /// <summary>
+    /// Ожидаемое количество писем, генерируемых эмулятором.
+    /// </summary>
+    private const int ExpectedMessageCount = 5;
+
+    /// <summary>
+    /// Число писем, содержащих PDF-вложение (объявление и два отклика).
+    /// </summary>
+    private const int EmailsWithPdfCount = 3;
+
+    /// <summary>
+    /// Индексы писем, созданных человеком (все, кроме автоответа робота).
+    /// </summary>
+    private static readonly int[] HumanEmailIndexes = [0, 1, 2, 4];
+
+    /// <summary>
+    /// Создаёт эмулятор источника писем без задержки между письмами.
+    /// </summary>
+    /// <returns>Экземпляр <see cref="EmulatorMailSource"/>.</returns>
+    private static EmulatorMailSource CreateSource() => new(TimeSpan.Zero);
+
+    /// <summary>
+    /// Полностью вычитывает поток писем из источника без отмены.
+    /// </summary>
+    /// <param name="source">Источник писем.</param>
+    /// <returns>Список всех писем в порядке поступления.</returns>
+    private static async Task<List<EmailReceived>> ReadAllAsync(EmulatorMailSource source)
+    {
+        List<EmailReceived> messages = [];
+
+        await foreach (EmailReceived message in source.ReadAsync(CancellationToken.None))
+            messages.Add(message);
+
+        return messages;
+    }
+
+    /// <summary>
+    /// Источник отдаёт фиксированный набор из пяти писем в ожидаемом порядке:
+    /// объявление, два отклика, автоответ и письмо с инструкцией «КИМ».
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_DefaultSource_ReturnsFiveEmailsInFixedOrder()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        Assert.Equal(ExpectedMessageCount, messages.Count);
+        Assert.Equal(
+            [AnnouncementSubject, ProposalSubject, ProposalSubject, AutoReplySubject, KimSubject],
+            messages.Select(message => message.Subject));
+    }
+
+    /// <summary>
+    /// Письма-объявление и отклики содержат по одному PDF-вложению с непустым содержимым.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_FirstThreeEmails_ContainPdfAttachments()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        foreach (EmailReceived message in messages.Take(EmailsWithPdfCount))
+        {
+            EmailAttachment attachment = Assert.Single(message.Attachments);
+            Assert.Equal("application/pdf", attachment.ContentType);
+            Assert.EndsWith(".pdf", attachment.Name, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(attachment.Content);
+            Assert.NotEmpty(attachment.Content!);
+            Assert.Equal(attachment.Content!.Length, attachment.SizeBytes);
+        }
+    }
+
+    /// <summary>
+    /// Письма, созданные человеком, содержат заголовок <c>Auto-Submitted: no</c> (ТЗ §3.1.3).
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_HumanEmails_HaveAutoSubmittedNoHeader()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        foreach (int index in HumanEmailIndexes)
+            Assert.Equal("no", messages[index].Headers["Auto-Submitted"]);
+    }
+
+    /// <summary>
+    /// Письмо-автоответ содержит заголовок <c>Auto-Submitted: auto-replied</c>,
+    /// по которому Storage.Worker распознаёт робота (ТЗ §3.1.3).
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_AutoReplyEmail_HasAutoSubmittedAutoRepliedHeader()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        EmailReceived autoReply = Assert.Single(messages, message => message.Subject == AutoReplySubject);
+        Assert.Equal("auto-replied", autoReply.Headers["Auto-Submitted"]);
+        Assert.Empty(autoReply.Attachments);
+    }
+
+    /// <summary>
+    /// Все письма имеют уникальные идентификаторы, чтобы идемпотентность по <c>MessageId</c>
+    /// не отбрасывала письма как дубликаты (ТЗ §4.1).
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_AllEmails_HaveUniqueMessageIds()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        Assert.Equal(ExpectedMessageCount, messages.Select(message => message.MessageId).Distinct().Count());
+        Assert.DoesNotContain(Guid.Empty, messages.Select(message => message.MessageId));
+    }
+
+    /// <summary>
+    /// <c>CorrelationId</c> каждого письма совпадает с <c>MessageId</c> для сквозной трассировки (ТЗ §4.4).
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_AllEmails_HaveCorrelationIdEqualToMessageId()
+    {
+        // Arrange
+        EmulatorMailSource source = CreateSource();
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert
+        foreach (EmailReceived message in messages)
+            Assert.Equal(message.MessageId.ToString(), message.CorrelationId);
+    }
+
+    /// <summary>
+    /// Повторное чтение источника даёт побайтово идентичные PDF-вложения.
+    /// Создаются два <b>разных</b> экземпляра источника: тест проверяет, что статический
+    /// <see cref="Lazy{T}"/>-кэш PDF общий для всех экземпляров, поэтому повторная
+    /// генерация документа не выполняется и хэши не расходятся (иначе Storage.Worker
+    /// создал бы дубликаты файлов). Не заменяйте два экземпляра одним — это ослабит тест.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_TwoEnumerablePasses_ProduceIdenticalPdfBytes()
+    {
+        // Act
+        List<EmailReceived> firstPass = await ReadAllAsync(CreateSource());
+        List<EmailReceived> secondPass = await ReadAllAsync(CreateSource());
+
+        // Assert
+        foreach (int index in Enumerable.Range(0, EmailsWithPdfCount))
+        {
+            byte[] firstContent = Assert.Single(firstPass[index].Attachments).Content!;
+            byte[] secondContent = Assert.Single(secondPass[index].Attachments).Content!;
+
+            Assert.Equal(firstContent, secondContent);
+        }
+    }
+
+    /// <summary>
+    /// При уже отменённом токене чтение прерывается <see cref="OperationCanceledException"/>
+    /// и ни одного письма не отдаётся.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_CancelledToken_ThrowsOperationCanceledException()
+    {
+        // Arrange
+        using CancellationTokenSource cancellation = new();
+        await cancellation.CancelAsync();
+
+        // Act
+        async Task ReadWithCancellationAsync()
+        {
+            await foreach (EmailReceived _ in CreateSource().ReadAsync(cancellation.Token))
+            {
+            }
+        }
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(ReadWithCancellationAsync);
+    }
+}
+
