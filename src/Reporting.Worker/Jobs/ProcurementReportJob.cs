@@ -200,7 +200,7 @@ public partial class ProcurementReportJob(
     /// Формирует PDF-отчёт по макету «Итоги торгов» и сохраняет его по указанному пути:
     /// заголовок с номером закупки, тип торгов, ответственное лицо, даты объявления и подачи заявок,
     /// таблица «Предложения контрагентов» и футер со временем генерации отчёта.
-    /// Шрифт — Arial (поддерживает кириллицу).
+    /// Шрифт — Lato (поддерживает кириллицу).
     /// </summary>
     /// <param name="procurement">Данные закупки.</param>
     /// <param name="proposals">Уникальные контрагенты с датами подачи предложений.</param>
@@ -230,9 +230,9 @@ public partial class ProcurementReportJob(
                 page.Size(PageSizes.A4);
                 page.Margin(40);
 
-                // Arial гарантированно содержит кириллицу и доступен в Windows.
+                // Lato гарантированно содержит кириллицу и доступен в Windows.
                 // В QuestPDF 2026.9+ класс Fonts устарел: имя шрифта задаётся строкой.
-                page.DefaultTextStyle(style => style.FontFamily("Arial").FontSize(11));
+                page.DefaultTextStyle(style => style.FontFamily("Lato").FontSize(11));
 
                 page.Header().Column(column =>
                 {
