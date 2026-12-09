@@ -1,9 +1,6 @@
 using System.Data.Common;
-
 using Microsoft.EntityFrameworkCore;
-
 using Npgsql;
-
 using Procurement.Data.Entities;
 using Procurement.Testing;
 
@@ -15,20 +12,18 @@ namespace Procurement.Data.Tests;
 /// идемпотентность вложений, единственность отчёта и каскадное удаление проверяются
 /// на реальной СУБД с миграциями из <c>Procurement.Data/Migrations</c> (ТЗ §4.1, §7.1, §8).
 /// </summary>
+/// <remarks>
+/// Инициализирует тестовый класс фикстурой контейнера PostgreSQL.
+/// </remarks>
+/// <param name="fixture">Фикстура контейнера (создаётся xUnit).</param>
 [Collection(PostgreSqlCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class ProcurementDbConstraintsTests : IAsyncLifetime
+public sealed class ProcurementDbConstraintsTests(PostgreSqlContainerFixture fixture) : IAsyncLifetime
 {
     /// <summary>
     /// Фикстура с запущенным контейнером PostgreSQL.
     /// </summary>
-    private readonly PostgreSqlContainerFixture _fixture;
-
-    /// <summary>
-    /// Инициализирует тестовый класс фикстурой контейнера PostgreSQL.
-    /// </summary>
-    /// <param name="fixture">Фикстура контейнера (создаётся xUnit).</param>
-    public ProcurementDbConstraintsTests(PostgreSqlContainerFixture fixture) => _fixture = fixture;
+    private readonly PostgreSqlContainerFixture _fixture = fixture;
 
     /// <summary>
     /// Очищает таблицы перед каждым тестом, чтобы ограничения проверялись на пустой БД.

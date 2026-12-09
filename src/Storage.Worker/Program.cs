@@ -1,11 +1,9 @@
-using Microsoft.EntityFrameworkCore;
-
 using MassTransit;
-using Serilog;
-
+using Microsoft.EntityFrameworkCore;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
+using Serilog;
 using Storage.Worker;
 using Storage.Worker.Configuration;
 using Storage.Worker.Consumers;

@@ -1,9 +1,8 @@
-using MassTransit;
-using Serilog;
-
 using Ingestion.Worker;
+using MassTransit;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
+using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 

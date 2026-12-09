@@ -1,5 +1,4 @@
 using System.Text.Json;
-
 using Procurement.Shared.Messages;
 
 namespace Procurement.Shared.Tests;

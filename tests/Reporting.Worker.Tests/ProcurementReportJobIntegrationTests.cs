@@ -1,10 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-
 using Procurement.Data;
 using Procurement.Data.Entities;
 using Procurement.Testing;
-
 using Reporting.Worker.Jobs;
 
 namespace Reporting.Worker.Tests;
@@ -14,10 +12,14 @@ namespace Reporting.Worker.Tests;
 /// проверяют то, что не может проверить InMemory-провайдер — смену состояния закупки
 /// <c>Open → Reported</c> одним <c>ExecuteUpdateAsync</c> и повторный запуск без перегенерации отчёта (ТЗ §3.3.1, §8).
 /// </summary>
+/// <remarks>
+/// Инициализирует тестовый класс фикстурой контейнера PostgreSQL.
+/// </remarks>
+/// <param name="fixture">Фикстура контейнера (создаётся xUnit).</param>
 [Collection(PostgreSqlCollection.Name)]
 [Trait("Category", "Integration")]
-public sealed class ProcurementReportJobIntegrationTests : IAsyncLifetime
-{   
+public sealed class ProcurementReportJobIntegrationTests(PostgreSqlContainerFixture fixture) : IAsyncLifetime
+{
     /// <summary>
     /// Настраивает QuestPDF до генерации PDF внутри задачи.
     /// </summary>
@@ -26,18 +28,12 @@ public sealed class ProcurementReportJobIntegrationTests : IAsyncLifetime
     /// <summary>
     /// Фикстура с запущенным контейнером PostgreSQL.
     /// </summary>
-    private readonly PostgreSqlContainerFixture _fixture;
+    private readonly PostgreSqlContainerFixture _fixture = fixture;
 
     /// <summary>
     /// Временный каталог файлового хранилища отчётов.
     /// </summary>
     private readonly TemporaryDirectory _storageDirectory = new("ReportingJobIntegrationTests");
-
-    /// <summary>
-    /// Инициализирует тестовый класс фикстурой контейнера PostgreSQL.
-    /// </summary>
-    /// <param name="fixture">Фикстура контейнера (создаётся xUnit).</param>
-    public ProcurementReportJobIntegrationTests(PostgreSqlContainerFixture fixture) => _fixture = fixture;
 
     /// <summary>
     /// Очищает таблицы перед каждым тестом.

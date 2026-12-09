@@ -1,9 +1,7 @@
 using System.Text.RegularExpressions;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-
-using MassTransit;
-
 using Procurement.Data;
 using Procurement.Data.Entities;
 using Procurement.Shared.Interfaces;

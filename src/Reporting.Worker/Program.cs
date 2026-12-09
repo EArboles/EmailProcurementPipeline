@@ -1,16 +1,14 @@
-using Microsoft.EntityFrameworkCore;
-
 using MassTransit;
-using Serilog;
+using Microsoft.EntityFrameworkCore;
+using Procurement.Data;
+using Procurement.Shared.Configuration;
 using Quartz;
 using QuestPDF.Drawing;
 using QuestPDF.Infrastructure;
-
-using Procurement.Data;
-using Procurement.Shared.Configuration;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
 using Reporting.Worker.Jobs;
+using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 

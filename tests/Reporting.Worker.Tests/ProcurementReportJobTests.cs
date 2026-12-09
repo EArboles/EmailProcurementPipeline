@@ -1,12 +1,9 @@
 using System.Text.RegularExpressions;
-
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-
 using Procurement.Data;
 using Procurement.Data.Entities;
 using Procurement.Testing;
-
 using Reporting.Worker.Jobs;
 
 namespace Reporting.Worker.Tests;

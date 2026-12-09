@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 
@@ -226,5 +225,4 @@ public sealed class EmailReceivedContractTests
         Assert.Empty(message.Attachments);
         Assert.Equal(Guid.Empty.ToString(), message.CorrelationId);
     }
-
 }

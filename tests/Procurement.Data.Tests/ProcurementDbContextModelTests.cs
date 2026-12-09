@@ -1,8 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
-
-using Procurement.Data;
 using Procurement.Data.Entities;
 
 namespace Procurement.Data.Tests;

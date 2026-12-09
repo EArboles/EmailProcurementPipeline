@@ -1,11 +1,7 @@
 using System.Globalization;
-
 using Microsoft.EntityFrameworkCore;
-
-using Testcontainers.PostgreSql;
-
 using Procurement.Data;
-
+using Testcontainers.PostgreSql;
 using Xunit;
 
 namespace Procurement.Testing;

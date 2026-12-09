@@ -1,7 +1,6 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-
 using Procurement.Testing;
 using Storage.Worker.Configuration;
 using Storage.Worker.Models;
@@ -15,7 +14,7 @@ namespace Storage.Worker.Tests;
 /// а разбор выполняется по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
 /// </summary>
 public sealed class PdfParserServiceTests
-{   
+{
     /// <summary>
     /// Настраивает QuestPDF до генерации PDF внутри задачи.
     /// </summary>

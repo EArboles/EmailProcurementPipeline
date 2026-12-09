@@ -1,11 +1,9 @@
 using System.Text;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-
-using MassTransit;
 using Moq;
-
 using Procurement.Data;
 using Procurement.Data.Entities;
 using Procurement.Shared.Interfaces;
@@ -184,21 +182,21 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             {
                 Instructions =
                 [
-                    new RoutingInstruction 
-                    { 
-                        Name = "КИМ", 
-                        MatchField = "Both", 
-                        MatchText = "КИМ", 
-                        Action = "MoveToFolder", 
-                        Folder = "КИМ" 
+                    new RoutingInstruction
+                    {
+                        Name = "КИМ",
+                        MatchField = "Both",
+                        MatchText = "КИМ",
+                        Action = "MoveToFolder",
+                        Folder = "КИМ"
                     },
-                    new RoutingInstruction 
-                    { 
-                        Name = "Архив", 
-                        MatchField = "Subject", 
-                        MatchText = "[АРХИВ]", 
-                        Action = "MoveToFolder", 
-                        Folder = "Архив" 
+                    new RoutingInstruction
+                    {
+                        Name = "Архив",
+                        MatchField = "Subject",
+                        MatchText = "[АРХИВ]",
+                        Action = "MoveToFolder",
+                        Folder = "Архив"
                     }
                 ]
             }),

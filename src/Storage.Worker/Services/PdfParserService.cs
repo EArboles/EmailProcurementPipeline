@@ -2,12 +2,10 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
-
-using UglyToad.PdfPig;
-using UglyToad.PdfPig.Content;
-
 using Storage.Worker.Configuration;
 using Storage.Worker.Models;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
 
 namespace Storage.Worker.Services;
 

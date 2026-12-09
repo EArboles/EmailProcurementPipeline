@@ -2,14 +2,12 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-
+using Procurement.Data;
+using Procurement.Data.Entities;
 using Quartz;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
-
-using Procurement.Data;
-using Procurement.Data.Entities;
 using Reporting.Worker.Configuration;
 
 namespace Reporting.Worker.Jobs;
@@ -411,8 +409,8 @@ public partial class ProcurementReportJob(
                 segment.Select(symbol => invalidChars.Contains(symbol) ? '_' : symbol))
             .Trim();
 
-        return string.IsNullOrEmpty(cleaned) 
-            ? "_" 
+        return string.IsNullOrEmpty(cleaned)
+            ? "_"
             : cleaned;
     }
 
