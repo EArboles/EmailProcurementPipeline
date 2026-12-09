@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Quartz;
-using QuestPDF.Drawing;
 using QuestPDF.Infrastructure;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
@@ -22,24 +21,6 @@ builder.Services.AddSerilog(lc => lc
 
 // Лицензия QuestPDF (Community) — требуется для генерации PDF.
 QuestPDF.Settings.License = LicenseType.Community;
-
-// Начиная с версии 2026.9 QuestPDF по умолчанию не использует системные шрифты, а отчёт требует
-// Arial (поддерживает кириллицу). Включаем обнаружение системных шрифтов и дополнительно регистрируем
-// файлы Arial из каталога шрифтов Windows, чтобы шрифт был доступен при любых настройках библиотеки.
-QuestPDF.Settings.UseSystemFonts = true;
-
-string systemFontsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
-
-foreach (string arialFontFileName in new[] { "arial.ttf", "arialbd.ttf" })
-{
-    string arialFontPath = Path.Combine(systemFontsDirectory, arialFontFileName);
-
-    if (!File.Exists(arialFontPath))
-        continue;
-
-    using FileStream arialFontStream = File.OpenRead(arialFontPath);
-    FontManager.RegisterFontFromStream(arialFontStream);
-}
 
 // Читаем настройки из appsettings.json (аналогично Storage.Worker).
 RabbitMqSettings rabbitSettings = builder.Configuration
