@@ -15,7 +15,12 @@ namespace Storage.Worker.Tests;
 /// а разбор выполняется по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
 /// </summary>
 public sealed class PdfParserServiceTests
-{
+{   
+    /// <summary>
+    /// Настраивает QuestPDF до генерации PDF внутри задачи.
+    /// </summary>
+    static PdfParserServiceTests() => PdfTestHelper.EnsureConfigured();
+
     /// <summary>
     /// Регулярное выражение номера закупки (как в секции "PdfParsing" из ТЗ §6).
     /// </summary>

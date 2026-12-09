@@ -26,8 +26,11 @@ public static class PdfTestHelper
     /// </summary>
     public static void EnsureConfigured()
     {
+        // В QuestPDF 2026.9+ системные шрифты отключены по умолчанию.
+        // Включаем их обратно (или используем встроенный Lato, который поддерживает кириллицу).
         QuestPDF.Settings.License = LicenseType.Community;
-        QuestPDF.Settings.UseSystemFonts = true;
+        QuestPDF.Settings.UseSystemFonts = false;
+        // Встроенный Lato от QuestPDF поддерживает кириллицу и работает на Linux.
     }
 
     /// <summary>

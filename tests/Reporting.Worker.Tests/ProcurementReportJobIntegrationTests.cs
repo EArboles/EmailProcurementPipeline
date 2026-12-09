@@ -17,7 +17,7 @@ namespace Reporting.Worker.Tests;
 [Collection(PostgreSqlCollection.Name)]
 [Trait("Category", "Integration")]
 public sealed class ProcurementReportJobIntegrationTests : IAsyncLifetime
-{
+{   
     /// <summary>
     /// Настраивает QuestPDF до генерации PDF внутри задачи.
     /// </summary>
@@ -104,7 +104,7 @@ public sealed class ProcurementReportJobIntegrationTests : IAsyncLifetime
         Number = number,
         Type = "Primary",
         Responsible = "Иванов И.И.",
-        Deadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)),
+        Deadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2)),
         State = state,
         CreatedAt = DateTime.UtcNow.AddDays(-10),
         UpdatedAt = DateTime.UtcNow.AddDays(-10)

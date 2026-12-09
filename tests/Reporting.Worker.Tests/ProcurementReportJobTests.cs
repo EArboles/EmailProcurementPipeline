@@ -177,7 +177,7 @@ public sealed class ProcurementReportJobTests : IDisposable
 
         ProcurementEntity procurement = CreateProcurement(
             ProcurementNumber,
-            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)));
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2)));
 
         await SeedAsync(
             serviceProvider,
@@ -225,7 +225,7 @@ public sealed class ProcurementReportJobTests : IDisposable
         DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
 
         string expiredNumber = "ЗК-2024-00101";
-        ProcurementEntity expired = CreateProcurement(expiredNumber, today.AddDays(-1));
+        ProcurementEntity expired = CreateProcurement(expiredNumber, today.AddDays(-2));
 
         await SeedAsync(
             serviceProvider,
@@ -269,7 +269,7 @@ public sealed class ProcurementReportJobTests : IDisposable
 
         ProcurementEntity procurement = CreateProcurement(
             ProcurementNumber,
-            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)));
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2)));
 
         await SeedAsync(
             serviceProvider,
@@ -312,7 +312,7 @@ public sealed class ProcurementReportJobTests : IDisposable
 
         ProcurementEntity procurement = CreateProcurement(
             ProcurementNumber,
-            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)));
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2)));
 
         await SeedAsync(
             serviceProvider,
