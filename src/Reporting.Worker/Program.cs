@@ -6,7 +6,9 @@ using Quartz;
 using QuestPDF.Infrastructure;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
+using Reporting.Worker.Consumers;
 using Reporting.Worker.Jobs;
+using Reporting.Worker.Services;
 using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
@@ -36,6 +38,9 @@ builder.Services.AddDbContext<ProcurementDbContext>(options =>
 // Настройки Reporting.Worker: корневой путь хранилища и интервал опроса закупок планировщиком.
 builder.Services.Configure<ReportingSettings>(builder.Configuration.GetSection("Reporting"));
 
+// Сервис ежедневного дайджеста (ТЗ §3.3.2): вызывается из DigestJob и из консьюмера команды API.
+builder.Services.AddScoped<IDigestService, DigestService>();
+
 ReportingSettings reportingSettings = builder.Configuration
     .GetSection("Reporting")
     .Get<ReportingSettings>() ?? new ReportingSettings();
@@ -61,6 +66,15 @@ builder.Services.AddQuartz(quartz =>
                     ? reportingSettings.CheckIntervalMinutes
                     : 1)
                 .RepeatForever()));
+
+    // Ежедневный дайджест (ТЗ §3.3.2): расписание из 'Reporting:Digest:Schedule', по умолчанию 18:30.
+    JobKey digestJobKey = new(nameof(DigestJob));
+
+    quartz.AddJob<DigestJob>(options => options.WithIdentity(digestJobKey))
+        .AddTrigger(trigger => trigger
+            .ForJob(digestJobKey)
+            .WithIdentity($"{nameof(DigestJob)}-trigger")
+            .WithCronSchedule(reportingSettings.Digest.Schedule));
 });
 
 builder.Services.AddQuartzHostedService(options => options.WaitForJobsToComplete = true);
@@ -69,6 +83,10 @@ builder.Services.AddQuartzHostedService(options => options.WaitForJobsToComplete
 // Обработчик ProcurementAnnounced удалён: отчёт больше не формируется в момент объявления закупки.
 builder.Services.AddMassTransit(x =>
 {
+    // Ручной запуск дайджеста из API (ТЗ §10) и эмулятор рассылки сводного письма (ТЗ §3.3.3).
+    x.AddConsumer<DigestTriggerRequestedConsumer>();
+    x.AddConsumer<EmulatorMailSender>();
+
     x.UsingRabbitMq((context, cfg) =>
     {
         cfg.Host(rabbitSettings.Host, "/", h =>
