@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
@@ -6,99 +8,64 @@ namespace Procurement.Data;
 
 /// <summary>
 /// Фабрика для создания <see cref="ProcurementDbContext"/> во время выполнения миграций (dotnet ef).
+/// Приоритет источников строки подключения: переменная окружения → appsettings.json (вверх по дереву).
 /// </summary>
-/// <remarks>
-/// Строка подключения ищется в следующем порядке:
-/// <list type="number">
-/// <item>переменная окружения <c>ConnectionStrings__DefaultConnection</c>;</item>
-/// <item>файлы <c>appsettings.json</c> / <c>appsettings.Development.json</c> в рабочем каталоге,
-/// каталоге сборки или в <c>src/Procurement.Data</c>;</item>
-/// <item>строка подключения по умолчанию (без пароля) — для генерации миграций, когда БД не нужна.</item>
-/// </list>
-/// </remarks>
 public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<ProcurementDbContext>
 {
-    /// <summary>
-    /// Имя строки подключения в конфигурации.
-    /// </summary>
-    private const string ConnectionStringName = "DefaultConnection";
-
-    /// <summary>
-    /// Имя переменной окружения со строкой подключения (стандартный формат конфигурации .NET).
-    /// </summary>
-    private const string ConnectionStringEnvironmentVariable = "ConnectionStrings__DefaultConnection";
-
-    /// <summary>
-    /// Строка подключения по умолчанию, используемая только для генерации миграций
-    /// (без пароля: генерация не открывает соединение с БД).
-    /// </summary>
-    private const string FallbackConnectionString =
-        "Host=localhost;Port=15432;Database=procurement_db;Username=procurement_admin";
-
     /// <inheritdoc />
     public ProcurementDbContext CreateDbContext(string[] args)
     {
-        string connectionString = ResolveConnectionString();
+        // 1. Сначала проверяем переменную окружения (приоритетный источник для CI и тестов).
+        string? connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
 
-        Console.WriteLine($"Procurement.Data: строка подключения для миграций: '{connectionString}'");
-
-        DbContextOptionsBuilder<ProcurementDbContext> optionsBuilder = new();
-        optionsBuilder.UseNpgsql(connectionString);
-
-        return new ProcurementDbContext(optionsBuilder.Options);
-    }
-
-    /// <summary>
-    /// Определяет строку подключения для design-time операций.
-    /// </summary>
-    /// <returns>Строка подключения к базе данных PostgreSQL.</returns>
-    private static string ResolveConnectionString()
-    {
-        string? fromEnvironment = Environment.GetEnvironmentVariable(ConnectionStringEnvironmentVariable);
-
-        if (!string.IsNullOrWhiteSpace(fromEnvironment))
-            return fromEnvironment;
-
-        foreach (string directory in CandidateDirectories())
+        // 2. Если переменной нет — ищем в файлах конфигурации.
+        if (string.IsNullOrWhiteSpace(connectionString))
         {
-            string? fromConfiguration = ReadConnectionString(directory);
-
-            if (!string.IsNullOrWhiteSpace(fromConfiguration))
-                return fromConfiguration;
+            IConfigurationRoot configuration = BuildConfiguration();
+            connectionString = configuration.GetConnectionString("DefaultConnection");
         }
 
-        return FallbackConnectionString;
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            throw new InvalidOperationException(
+                "Не найдена строка подключения 'ConnectionStrings:DefaultConnection'. " +
+                "Задайте её через переменную окружения 'ConnectionStrings__DefaultConnection' " +
+                "или через appsettings.json / appsettings.Development.json.");
+        }
+
+        DbContextOptions<ProcurementDbContext> options = new DbContextOptionsBuilder<ProcurementDbContext>()
+            .UseNpgsql(connectionString)
+            .Options;
+
+        return new ProcurementDbContext(options);
     }
 
     /// <summary>
-    /// Каталоги, в которых может находиться файл конфигурации со строкой подключения.
+    /// Строит конфигурацию из файлов appsettings.json, поднимаясь по дереву каталогов
+    /// от каталога сборки до первого каталога, где найден файл конфигурации.
     /// </summary>
-    /// <returns>Последовательность абсолютных путей к каталогам.</returns>
-    private static IEnumerable<string> CandidateDirectories()
+    private static IConfigurationRoot BuildConfiguration()
     {
-        string currentDirectory = Directory.GetCurrentDirectory();
+        string? directory = AppContext.BaseDirectory;
 
-        yield return currentDirectory;
-        yield return AppContext.BaseDirectory;
-        yield return Path.Combine(currentDirectory, "src", "Procurement.Data");
-    }
+        while (!string.IsNullOrEmpty(directory))
+        {
+            if (File.Exists(Path.Combine(directory, "appsettings.json")) ||
+                File.Exists(Path.Combine(directory, "appsettings.Development.json")))
+            {
+                return new ConfigurationBuilder()
+                    .SetBasePath(directory)
+                    .AddJsonFile("appsettings.json", optional: true)
+                    .AddJsonFile("appsettings.Development.json", optional: true)
+                    .AddEnvironmentVariables()
+                    .Build();
+            }
 
-    /// <summary>
-    /// Читает строку подключения из файлов настроек указанного каталога.
-    /// </summary>
-    /// <param name="directory">Каталог, в котором ожидаются <c>appsettings.json</c> и <c>appsettings.Development.json</c>.</param>
-    /// <returns>Строка подключения либо <c>null</c>, если файлы отсутствуют или строка не задана.</returns>
-    private static string? ReadConnectionString(string directory)
-    {
-        if (!Directory.Exists(directory))
-            return null;
+            directory = Directory.GetParent(directory)?.FullName;
+        }
 
-        IConfigurationRoot configuration = new ConfigurationBuilder()
-            .SetBasePath(directory)
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("appsettings.Development.json", optional: true)
-            .Build();
-
-        return configuration.GetConnectionString(ConnectionStringName);
+        throw new InvalidOperationException(
+            "Не найден appsettings.json или appsettings.Development.json ни в каталоге сборки, ни в родительских каталогах. " +
+            "Убедитесь, что вы запускаете команду dotnet ef из корня решения или из папки проекта.");
     }
 }

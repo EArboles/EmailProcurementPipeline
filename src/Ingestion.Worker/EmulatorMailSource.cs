@@ -1,12 +1,10 @@
 using System.Runtime.CompilerServices;
-
-using QuestPDF.Fluent;
-using QuestPDF.Helpers;
-using QuestPDF.Infrastructure;
-
 using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 
 namespace Ingestion.Worker;
 
@@ -18,9 +16,27 @@ namespace Ingestion.Worker;
 public class EmulatorMailSource : IMailSource
 {
     /// <summary>
-    /// Задержка между письмами, чтобы эмулировать реальное поступление почты.
+    /// Задержка между письмами по умолчанию (5 секунд), эмулирующая реальное поступление почты.
     /// </summary>
-    private static readonly TimeSpan DelayBetweenEmails = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultDelayBetweenEmails = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Задержка между письмами. В тестах задаётся <see cref="TimeSpan.Zero"/>, чтобы не замедлять выполнение.
+    /// </summary>
+    private readonly TimeSpan _delayBetweenEmails;
+
+    /// <summary>
+    /// Создаёт эмулятор источника писем с задержкой по умолчанию (5 секунд между письмами).
+    /// </summary>
+    public EmulatorMailSource() : this(DefaultDelayBetweenEmails)
+    {
+    }
+
+    /// <summary>
+    /// Создаёт эмулятор источника писем с заданной задержкой между письмами.
+    /// </summary>
+    /// <param name="delayBetweenEmails">Задержка между письмами (в тестах — <see cref="TimeSpan.Zero"/>).</param>
+    public EmulatorMailSource(TimeSpan delayBetweenEmails) => _delayBetweenEmails = delayBetweenEmails;
 
     /// <summary>
     /// Фиксированная дата создания/изменения документов PDF.
@@ -76,7 +92,7 @@ public class EmulatorMailSource : IMailSource
         foreach (EmailReceived message in BuildMessages())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(DelayBetweenEmails, cancellationToken);
+            await Task.Delay(_delayBetweenEmails, cancellationToken);
             yield return message;
         }
     }

@@ -18,6 +18,14 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     /// </summary>
     private const string RebookingFolderName = "Переторжка";
 
+    /// <summary>
+    /// Явный список недопустимых в именах файлов символов.
+    /// Используется вместо <see cref="Path.GetInvalidFileNameChars"/> ради одинакового поведения
+    /// на всех операционных системах: набор символов из <see cref="Path.GetInvalidFileNameChars"/>
+    /// зависит от платформы (например, на Linux символ ':' считается допустимым).
+    /// </summary>
+    private static readonly char[] InvalidFileNameChars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
     /// <inheritdoc />
     public async Task<string> SaveAttachmentAsync(
         string procurementNumber,
@@ -188,8 +196,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
         if (string.IsNullOrWhiteSpace(segment))
             return "_";
 
-        char[] invalidChars = Path.GetInvalidFileNameChars();
-        string cleaned = string.Concat(segment.Select(c => invalidChars.Contains(c) ? '_' : c)).Trim();
+        string cleaned = string.Concat(segment.Select(c => InvalidFileNameChars.Contains(c) ? '_' : c)).Trim();
 
         return string.IsNullOrEmpty(cleaned) ? "_" : cleaned;
     }

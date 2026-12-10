@@ -18,7 +18,7 @@ public class EmulatorMailRouter(ILogger<EmulatorMailRouter> logger) : IMailRoute
             "Эмуляция перемещения письма {MessageId} в папку {FolderName}",
             messageId,
             folderName);
-            
+
         return Task.CompletedTask;
     }
 }

@@ -1,11 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-
-using QuestPDF.Fluent;
-using QuestPDF.Helpers;
-using QuestPDF.Infrastructure;
-
+using Procurement.Testing;
 using Storage.Worker.Configuration;
 using Storage.Worker.Models;
 using Storage.Worker.Services;
@@ -14,11 +10,16 @@ namespace Storage.Worker.Tests;
 
 /// <summary>
 /// Юнит-тесты для <see cref="PdfParserService"/>.
-/// PDF-документ генерируется в памяти библиотекой QuestPDF, а разбор выполняется
-/// по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
+/// PDF-документ генерируется в памяти общим тестовым хелпером <see cref="PdfTestHelper"/>,
+/// а разбор выполняется по тем же шаблонам регулярных выражений, что заданы в конфигурации (ТЗ §6).
 /// </summary>
 public sealed class PdfParserServiceTests
 {
+    /// <summary>
+    /// Настраивает QuestPDF до генерации PDF внутри задачи.
+    /// </summary>
+    static PdfParserServiceTests() => PdfTestHelper.EnsureConfigured();
+
     /// <summary>
     /// Регулярное выражение номера закупки (как в секции "PdfParsing" из ТЗ §6).
     /// </summary>
@@ -51,25 +52,32 @@ public sealed class PdfParserServiceTests
     private const string Responsible = "Иванов И.И.";
 
     /// <summary>
-    /// Настраивает бесплатную лицензию QuestPDF (обязательна перед генерацией документа).
+    /// Стратегия <c>PdfParsing:FallbackOnNoMatch</c> «отправить сообщение в DLQ» (ТЗ §4.2).
     /// </summary>
-    static PdfParserServiceTests() => QuestPDF.Settings.License = LicenseType.Community;
+    private const string FallbackDlq = "Dlq";
+
+    /// <summary>
+    /// Стратегия <c>PdfParsing:FallbackOnNoMatch</c> «вернуть <see cref="ParseStatus.NoDataFound"/>» (ТЗ §4.2).
+    /// </summary>
+    private const string FallbackIgnore = "Ignore";
 
     /// <summary>
     /// Создаёт тестируемый сервис с настройками по умолчанию и <see cref="NullLogger{T}"/>.
     /// </summary>
+    /// <param name="fallbackOnNoMatch">Стратегия при отсутствии совпадений по шаблонам.</param>
     /// <returns>Экземпляр <see cref="PdfParserService"/>.</returns>
-    private static PdfParserService CreateService() =>
-        new(Options.Create(CreateSettings()), NullLogger<PdfParserService>.Instance);
+    private static PdfParserService CreateService(string fallbackOnNoMatch = FallbackIgnore) =>
+        new(Options.Create(CreateSettings(fallbackOnNoMatch)), NullLogger<PdfParserService>.Instance);
 
     /// <summary>
     /// Создаёт настройки парсинга с одним шаблоном "Default" (регулярки из ТЗ §6).
     /// </summary>
+    /// <param name="fallbackOnNoMatch">Стратегия при отсутствии совпадений по шаблонам.</param>
     /// <returns>Настройки парсинга PDF.</returns>
-    private static PdfParsingSettings CreateSettings() => new()
+    private static PdfParsingSettings CreateSettings(string fallbackOnNoMatch) => new()
     {
         RebookingKeyword = RebookingKeyword,
-        FallbackOnNoMatch = "Dlq",
+        FallbackOnNoMatch = fallbackOnNoMatch,
         Templates =
         [
             new PdfParsingTemplate
@@ -86,29 +94,6 @@ public sealed class PdfParserServiceTests
     };
 
     /// <summary>
-    /// Генерирует простой PDF-документ в памяти: каждая переданная строка выводится отдельной строкой.
-    /// </summary>
-    /// <param name="lines">Строки текста документа.</param>
-    /// <returns>Содержимое PDF-файла.</returns>
-    private static byte[] CreatePdf(params string[] lines) =>
-        Document.Create(container =>
-        {
-            container.Page(page =>
-            {
-                page.Size(PageSizes.A4);
-                page.Margin(40);
-
-                page.Content().Column(column =>
-                {
-                    foreach (string line in lines)
-                    {
-                        column.Item().Text(line);
-                    }
-                });
-            });
-        }).GeneratePdf();
-
-    /// <summary>
     /// Успешный парсинг: в документе есть все поля — возвращается статус <see cref="ParseStatus.Success"/>
     /// с номером, ответственным, сроком и типом <see cref="ProcurementType.Primary"/>.
     /// </summary>
@@ -116,7 +101,7 @@ public sealed class PdfParserServiceTests
     public async Task ParseAsync_DocumentWithAllFields_ReturnsSuccessWithParsedData()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             "Объявление закупки",
             $"№ закупки: {ProcurementNumber}",
             $"Ответственный: {Responsible}",
@@ -137,25 +122,44 @@ public sealed class PdfParserServiceTests
     }
 
     /// <summary>
-    /// Нет обязательных полей: документ читается, но номер и ответственный не найдены —
-    /// возвращается статус <see cref="ParseStatus.NoDataFound"/> с причиной.
+    /// Нет обязательных полей, стратегия <c>Ignore</c>: документ читается, но номер и ответственный не найдены —
+    /// возвращается статус <see cref="ParseStatus.NoDataFound"/> с причиной (без исключения).
     /// </summary>
     [Fact]
-    public async Task ParseAsync_DocumentWithoutRequiredFields_ReturnsNoDataFound()
+    public async Task ParseAsync_DocumentWithoutRequiredFields_WithIgnoreFallback_ReturnsNoDataFound()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             "Документ без данных о закупке",
             "Просто текст, который не содержит обязательных полей.");
 
         // Act
-        ParseResult result = await CreateService().ParseAsync(pdf);
+        ParseResult result = await CreateService(FallbackIgnore).ParseAsync(pdf);
 
         // Assert
         Assert.Equal(ParseStatus.NoDataFound, result.Status);
         Assert.False(result.IsSuccess);
         Assert.Null(result.Data);
         Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    /// <summary>
+    /// Нет обязательных полей, стратегия <c>Dlq</c>: парсер выбрасывает <see cref="InvalidOperationException"/>,
+    /// чтобы MassTransit выполнил retry и отправил сообщение в DLQ (ТЗ §4.2).
+    /// </summary>
+    [Fact]
+    public async Task ParseAsync_DocumentWithoutRequiredFields_WithDlqFallback_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        byte[] pdf = PdfTestHelper.CreatePdf(
+            "Документ без данных о закупке",
+            "Просто текст, который не содержит обязательных полей.");
+
+        // Act & Assert
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => CreateService(FallbackDlq).ParseAsync(pdf));
+
+        Assert.False(string.IsNullOrWhiteSpace(exception.Message));
     }
 
     /// <summary>
@@ -186,7 +190,7 @@ public sealed class PdfParserServiceTests
     public async Task ParseAsync_DocumentWithRebookingKeyword_ReturnsRebookingType()
     {
         // Arrange
-        byte[] pdf = CreatePdf(
+        byte[] pdf = PdfTestHelper.CreatePdf(
             $"Переторжка по закупке {ProcurementNumber}",
             $"№ закупки: {ProcurementNumber}",
             $"Ответственный: {Responsible}",

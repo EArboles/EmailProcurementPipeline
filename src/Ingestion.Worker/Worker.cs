@@ -19,7 +19,16 @@ public class Worker(ILogger<Worker> logger, IBus bus, IMailSource mailSource) : 
     private readonly IMailSource _mailSource = mailSource;
 
     /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => RunAsync(stoppingToken);
+
+    /// <summary>
+    /// Читает письма из источника и публикует их в шину до исчерпания источника
+    /// либо до отмены операции. Вынесен из <see cref="ExecuteAsync"/> в публичный метод,
+    /// чтобы логику можно было покрыть тестами без запуска хоста.
+    /// </summary>
+    /// <param name="stoppingToken">Токен отмены операции.</param>
+    /// <returns>Задача, завершающаяся после исчерпания источника или отмены.</returns>
+    public async Task RunAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Ingestion.Worker запущен. Чтение писем из источника...");
 

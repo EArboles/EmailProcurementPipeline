@@ -1,8 +1,8 @@
 # EmailProcurementPipeline
 
-Отказоустойчивая система автоматической обработки входящей почты для отдела закупок: классификация писем, извлечение данных из PDF, сохранение вложений, ведение закупок в БД и автоматическая генерация итоговых отчётов.
+Отказоустойчивая система автоматической обработки входящей почты для отдела закупок: классификация писем, извлечение данных из PDF, ведение закупок в БД, маршрутизация, генерация итоговых отчётов и ежедневных дайджестов.
 
-> **Статус:** MVP (v0.1.0) завершён. Реализованы все ключевые бизнес-процессы из технического задания. В следующей версии (v0.2.0) планируется расширенное покрытие интеграционными тестами (Testcontainers) и API.
+> **Статус:** v0.2.0. Реализованы все ключевые бизнес-процессы, REST API, ежедневный дайджест и полное тестовое покрытие (121+ тест, включая интеграционные на Testcontainers).
 
 ---
 
@@ -17,12 +17,13 @@
 ## Стек
 
 - **Платформа:** C# / .NET 8
-- **Фреймворки:** MassTransit (RabbitMQ), Quartz.NET, Worker Service
-- **БД:** PostgreSQL (EF Core, единый `ProcurementDbContext`)
+- **Фреймворки:** MassTransit (RabbitMQ), Quartz.NET, ASP.NET Core Web API, Worker Service
+- **БД:** PostgreSQL (EF Core 8, единый `ProcurementDbContext`)
 - **Файловое хранилище:** локальная ФС (эмуляция S3/SharePoint)
 - **Библиотеки:** PdfPig (парсинг PDF), QuestPDF (генерация PDF), Serilog (логирование)
 - **Инфраструктура:** Docker, Docker Compose
-- **Тестирование:** xUnit, Moq, EF Core InMemory (33+ теста)
+- **Тестирование:** xUnit, Moq, EF Core InMemory, Testcontainers (PostgreSQL)
+- **CI/CD:** GitHub Actions (разделение на unit и integration jobs)
 
 ---
 
@@ -31,20 +32,23 @@
 Событийно-ориентированная архитектура (EDA) на базе RabbitMQ.
 
 ```
-Emulator ──► Ingestion.Worker ──► [email.received] ──► Storage.Worker
-                                                          │
-                                                          ├──► PostgreSQL (единая БД)
-                                                          ├──► файловое хранилище
-                                                          └──► [ProcurementAnnounced] ──► (событие для будущих сценариев)
+Ingestion.Worker ──► [email.received] ──► Storage.Worker
+                                              │
+                                              ├──► PostgreSQL (единая БД)
+                                              ├──► файловое хранилище
+                                              └──► [AutoReplyRequired] ──► AutoReplyConsumer
 
 Reporting.Worker (Quartz.NET) ──► проверяет БД на закупки с истёкшим сроком ──► генерирует report.pdf
+                               ──► раз в день формирует дайджест ──► [DigestReady] ──► EmulatorMailSender
+
+Procurement.Api (ASP.NET Core) ──► Swagger, health, просмотр закупок, отчётов, триггер дайджеста
 ```
 
 Ключевые принципы:
 
 - **Идемпотентность** — повторная обработка письма не создаёт дубликатов (проверка по `MessageId`, уникальные индексы в БД, SHA-256 для файлов).
 - **Отказоустойчивость** — Retry (3 попытки, экспоненциальный backoff) и DLQ для ручного разбора.
-- **Конфигурируемость** — regex номера закупки, шаблоны PDF, инструкции маршрутизации (КИМ), ключевые слова — всё в `appsettings.json`.
+- **Конфигурируемость** — regex номера закупки, шаблоны PDF, инструкции маршрутизации (КИМ), ключевые слова, источники номера (`NumberSources`), стратегия при ошибках парсинга (`FallbackOnNoMatch`) — всё в `appsettings.json`.
 - **Единая модель данных** — все сущности (письма, закупки, вложения, отчёты) в проекте `Procurement.Data`.
 
 Полное описание — в [docs/technical-spec.md](docs/technical-spec.md).
@@ -60,13 +64,15 @@ docker compose up -d
 # 2. Применить миграции БД (единый контекст в Procurement.Data)
 dotnet ef database update --project src/Procurement.Data
 
-# 3. Запустить воркеры (в разных терминалах)
-dotnet run --project src/Storage.Worker
-dotnet run --project src/Reporting.Worker
-dotnet run --project src/Ingestion.Worker   # отправляет тестовые письма
+# 3. Запустить воркеры и API (в разных терминалах)
+dotnet run --project src/Ingestion.Worker   # отправляет тестовые письма (эмулятор)
+dotnet run --project src/Storage.Worker     # обрабатывает письма
+dotnet run --project src/Reporting.Worker   # генерирует отчёты и дайджесты (Quartz)
+dotnet run --project src/Procurement.Api    # REST API + Swagger
 ```
 
-> Для проверки генерации отчёта: создайте закупку с истёкшим `Deadline` (или обновите в БД), и `Reporting.Worker` сгенерирует `report.pdf` в папке закупки.
+> **Swagger:** `http://localhost:5000/swagger` (в Development).
+> **Проверка отчёта:** создайте закупку с истёкшим `Deadline` (или обновите в БД), и `Reporting.Worker` сгенерирует `report.pdf` в папке закупки.
 
 ---
 
@@ -79,12 +85,19 @@ dotnet run --project src/Ingestion.Worker   # отправляет тестов�
 ├── src/
 │   ├── Procurement.Data/          # единый DbContext, сущности, миграции
 │   ├── Procurement.Shared/        # контракты событий, интерфейсы (IMailSource, IMailRouter)
-│   ├── Ingestion.Worker/          # чтение почты, отсев, публикация событий
-│   ├── Storage.Worker/            # классификация, парсинг PDF, сохранение, БД
-│   ├── Reporting.Worker/          # Quartz.NET Job, генерация итоговых PDF
-│   └── Emulator/                  # (зарезервировано; эмуляция в Ingestion.Worker)
+│   ├── Ingestion.Worker/          # эмулятор почты, публикация событий
+│   ├── Storage.Worker/            # классификация, парсинг PDF, маршрутизация, БД
+│   ├── Reporting.Worker/          # Quartz Jobs (отчёты, дайджест), генерация PDF
+│   └── Procurement.Api/           # REST API (Swagger, health, закупки, отчёты)
 ├── tests/
-│   └── Storage.Worker.Tests/      # 33+ юнит-теста (consumer, file storage, pdf parser)
+│   ├── Procurement.Shared.Tests/  # контракты событий
+│   ├── Procurement.Data.Tests/    # модель EF Core (unit + integration)
+│   ├── Ingestion.Worker.Tests/    # EmulatorMailSource, Worker
+│   ├── Storage.Worker.Tests/      # консьюмеры, PDF-парсер, файловое хранилище
+│   ├── Reporting.Worker.Tests/    # Jobs, дайджест (unit + integration)
+│   ├── Procurement.Api.Tests/     # API endpoints (integration)
+│   └── Procurement.Testing/       # общие хелперы (PdfTestHelper, Testcontainers)
+├── .github/workflows/dotnet.yml   # CI (unit + integration jobs)
 ├── docker-compose.yml
 ├── .editorconfig
 ├── AGENTS.md
@@ -96,26 +109,26 @@ dotnet run --project src/Ingestion.Worker   # отправляет тестов�
 
 ## Roadmap
 
-### MVP (v0.1.0 — ✅ завершён)
-- [x] Emulator → Ingestion.Worker → Storage.Worker
-- [x] PostgreSQL, RabbitMQ, retry, DLQ, идемпотентность
-- [x] Serilog (с CorrelationId), Docker Compose
-- [x] Инструкции маршрутизации (включая КИМ)
-- [x] Парсинг PDF (PdfPig + конфигурируемые regex)
-- [x] Защита от петель автоответов
-- [x] Автоответы (заглушка SMTP)
-- [x] Reporting.Worker (Quartz.NET, генерация итогового PDF по бизнес-макету)
+### v0.1.0 (✅ завершён)
+- [x] Обработка почты, парсинг PDF, сохранение вложений, идемпотентность.
+- [x] Retry/DLQ, защита от автоответов, инструкции маршрутизации (КИМ).
+- [x] Отчётность через Quartz.NET.
 
-### Этап 2 (v0.2.0 — планируется)
-- [ ] Интеграционные тесты (Testcontainers для PostgreSQL)
-- [ ] Procurement.Api (Swagger, эндпоинты для просмотра закупок и DLQ)
-- [ ] Ежедневный дайджест (сводное письмо сотрудникам)
+### v0.2.0 (✅ текущий релиз)
+- [x] REST API (Swagger, health, эндпоинты закупок/отчётов, триггер дайджеста).
+- [x] Ежедневный дайджест (Quartz.NET, PDF, рассылка-заглушка).
+- [x] 121+ тест (unit + integration с Testcontainers).
+- [x] CI/CD (GitHub Actions, unit + integration jobs).
+- [x] Вынос `NumberSources` и `FallbackOnNoMatch` в конфигурацию.
 
-### Этап 3 (v0.3.0 — планируется)
-- [ ] Нагрузочный тест: 500 писем за 1 секунду
-- [ ] Контейнеризация всех сервисов в `docker-compose.yml`
+### v0.3.0 (планируется)
+- [ ] Маршрутизация обработанных писем (§3.3.4).
+- [ ] Классификация `Other` для писем без вложений (§7.3).
+- [ ] Расширение схемы событий (§5.2).
+- [ ] Нагрузочный тест (500 писем/с).
+- [ ] Контейнеризация всех сервисов.
 
-**Out of scope (future work):** реальный коннектор Exchange/Outlook, S3/SharePoint, UI.
+**Out of scope:** реальный коннектор Exchange/Outlook, S3/SharePoint, UI.
 
 ---
 
@@ -128,6 +141,7 @@ dotnet run --project src/Ingestion.Worker   # отправляет тестов�
 - **Письмо без вложений — не ошибка** — не уходит в DLQ.
 - **Один `MessageId` — одна обработка** — проверка до сохранения.
 - **Отчёт генерируется только после истечения срока подачи заявок** (Quartz.NET).
+- **Номер закупки берётся из источников в порядке `Procurement:NumberSources`** (Subject/Pdf).
 
 ---
 

@@ -16,4 +16,10 @@ public class ReportingSettings
     /// (в минутах). Для тестового режима достаточно 1 минуты.
     /// </summary>
     public int CheckIntervalMinutes { get; set; } = 1;
+
+    /// <summary>
+    /// Настройки ежедневного дайджеста: расписание, окно агрегации и получатели
+    /// (ТЗ §3.3.2, §3.3.3).
+    /// </summary>
+    public DigestSettings Digest { get; set; } = new();
 }

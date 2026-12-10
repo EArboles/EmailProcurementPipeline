@@ -1,16 +1,15 @@
-using Microsoft.EntityFrameworkCore;
-
 using MassTransit;
-using Serilog;
-using Quartz;
-using QuestPDF.Drawing;
-using QuestPDF.Infrastructure;
-
+using Microsoft.EntityFrameworkCore;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
+using Quartz;
+using QuestPDF.Infrastructure;
 using Reporting.Worker;
 using Reporting.Worker.Configuration;
+using Reporting.Worker.Consumers;
 using Reporting.Worker.Jobs;
+using Reporting.Worker.Services;
+using Serilog;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
@@ -24,24 +23,6 @@ builder.Services.AddSerilog(lc => lc
 
 // Лицензия QuestPDF (Community) — требуется для генерации PDF.
 QuestPDF.Settings.License = LicenseType.Community;
-
-// Начиная с версии 2026.9 QuestPDF по умолчанию не использует системные шрифты, а отчёт требует
-// Arial (поддерживает кириллицу). Включаем обнаружение системных шрифтов и дополнительно регистрируем
-// файлы Arial из каталога шрифтов Windows, чтобы шрифт был доступен при любых настройках библиотеки.
-QuestPDF.Settings.UseSystemFonts = true;
-
-string systemFontsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
-
-foreach (string arialFontFileName in new[] { "arial.ttf", "arialbd.ttf" })
-{
-    string arialFontPath = Path.Combine(systemFontsDirectory, arialFontFileName);
-
-    if (!File.Exists(arialFontPath))
-        continue;
-
-    using FileStream arialFontStream = File.OpenRead(arialFontPath);
-    FontManager.RegisterFontFromStream(arialFontStream);
-}
 
 // Читаем настройки из appsettings.json (аналогично Storage.Worker).
 RabbitMqSettings rabbitSettings = builder.Configuration
@@ -57,6 +38,9 @@ builder.Services.AddDbContext<ProcurementDbContext>(options =>
 // Настройки Reporting.Worker: корневой путь хранилища и интервал опроса закупок планировщиком.
 builder.Services.Configure<ReportingSettings>(builder.Configuration.GetSection("Reporting"));
 
+// Сервис ежедневного дайджеста (ТЗ §3.3.2): вызывается из DigestJob и из консьюмера команды API.
+builder.Services.AddScoped<IDigestService, DigestService>();
+
 ReportingSettings reportingSettings = builder.Configuration
     .GetSection("Reporting")
     .Get<ReportingSettings>() ?? new ReportingSettings();
@@ -65,10 +49,8 @@ ReportingSettings reportingSettings = builder.Configuration
 // а по расписанию — после истечения срока подачи заявок (ТЗ §3.3.1).
 builder.Services.AddQuartz(quartz =>
 {
-    // Создание экземпляров Job через контейнер DI: конструктор ProcurementReportJob получает зависимости
-    // (IServiceScopeFactory, IOptions, ILogger), поэтому фабрика Quartz по умолчанию не подходит.
-    quartz.UseMicrosoftDependencyInjectionJobFactory();
-
+    // Microsoft DI — поведение по умолчанию в Quartz 3.3.2+;
+    // ProcurementReportJob получает зависимости через конструктор.
     JobKey reportJobKey = new(nameof(ProcurementReportJob));
 
     quartz.AddJob<ProcurementReportJob>(options => options.WithIdentity(reportJobKey))
@@ -82,6 +64,15 @@ builder.Services.AddQuartz(quartz =>
                     ? reportingSettings.CheckIntervalMinutes
                     : 1)
                 .RepeatForever()));
+
+    // Ежедневный дайджест (ТЗ §3.3.2): расписание из 'Reporting:Digest:Schedule', по умолчанию 18:30.
+    JobKey digestJobKey = new(nameof(DigestJob));
+
+    quartz.AddJob<DigestJob>(options => options.WithIdentity(digestJobKey))
+        .AddTrigger(trigger => trigger
+            .ForJob(digestJobKey)
+            .WithIdentity($"{nameof(DigestJob)}-trigger")
+            .WithCronSchedule(reportingSettings.Digest.Schedule));
 });
 
 builder.Services.AddQuartzHostedService(options => options.WaitForJobsToComplete = true);
@@ -90,6 +81,10 @@ builder.Services.AddQuartzHostedService(options => options.WaitForJobsToComplete
 // Обработчик ProcurementAnnounced удалён: отчёт больше не формируется в момент объявления закупки.
 builder.Services.AddMassTransit(x =>
 {
+    // Ручной запуск дайджеста из API (ТЗ §10) и эмулятор рассылки сводного письма (ТЗ §3.3.3).
+    x.AddConsumer<DigestTriggerRequestedConsumer>();
+    x.AddConsumer<EmulatorMailSender>();
+
     x.UsingRabbitMq((context, cfg) =>
     {
         cfg.Host(rabbitSettings.Host, "/", h =>
