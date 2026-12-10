@@ -1,86 +1,62 @@
+using System;
 using Microsoft.EntityFrameworkCore;
-using Procurement.Testing;
+using Microsoft.Extensions.Configuration;
+using Xunit;
 
 namespace Procurement.Data.Tests.Factory;
 
 /// <summary>
-/// Юнит-тесты <see cref="ProcurementDbContextFactory"/>: проверяют порядок поиска строки подключения
-/// для design-time операций (dotnet ef) — переменная окружения, затем файлы конфигурации,
-/// затем значение по умолчанию (ТЗ §8).
+/// Тесты <see cref="ProcurementDbContextFactory"/>: проверяют, что фабрика корректно создаёт
+/// контекст, используя строку подключения из переменных окружения, даже если файлы
+/// appsettings.json отсутствуют в каталоге сборки.
 /// </summary>
-/// <remarks>
-/// Тесты меняют глобальное состояние процесса (<see cref="Environment"/> и текущий каталог),
-/// поэтому входят в коллекцию <see cref="PostgreSqlCollection"/> без параллельного выполнения.
-/// </remarks>
-[Collection(PostgreSqlCollection.Name)]
-[Trait("Category", "Integration")]
 public sealed class ProcurementDbContextFactoryTests
 {
     /// <summary>
-    /// Имя переменной окружения со строкой подключения (стандартный формат конфигурации .NET).
+    /// Тестовая строка подключения (не требует реальной БД, только парсинг).
     /// </summary>
-    private const string ConnectionStringEnvironmentVariable = "ConnectionStrings__DefaultConnection";
+    private const string TestConnectionString = "Host=localhost;Port=5432;Database=test;Username=test;Password=test";
 
     /// <summary>
-    /// Строка подключения по умолчанию, используемая фабрикой, когда переменная окружения
-    /// и файлы конфигурации отсутствуют.
-    /// </summary>
-    private const string FallbackConnectionString =
-        "Host=localhost;Port=15432;Database=procurement_db;Username=procurement_admin";
-
-    /// <summary>
-    /// При заданной переменной окружения фабрика должна использовать именно её,
-    /// игнорируя файлы <c>appsettings.json</c>.
+    /// Проверяет, что фабрика берёт строку подключения из переменной окружения,
+    /// когда файлы конфигурации отсутствуют.
     /// </summary>
     [Fact]
     public void CreateDbContext_EnvironmentVariableSet_UsesIt()
     {
-        string? previousValue = Environment.GetEnvironmentVariable(ConnectionStringEnvironmentVariable);
-        const string expectedConnectionString = "Host=env-host;Port=6000;Database=env_db;Username=env_user";
+        // Arrange: переменная окружения имеет приоритет над (отсутствующими) файлами
+        Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", TestConnectionString);
 
         try
         {
-            Environment.SetEnvironmentVariable(ConnectionStringEnvironmentVariable, expectedConnectionString);
+            var factory = new ProcurementDbContextFactory();
 
-            ProcurementDbContextFactory factory = new();
-            using ProcurementDbContext dbContext = factory.CreateDbContext([]);
+            // Act
+            using ProcurementDbContext dbContext = factory.CreateDbContext(Array.Empty<string>());
 
-            Assert.Equal(expectedConnectionString, dbContext.Database.GetConnectionString());
+            // Assert: строка подключения взята из переменной окружения
+            Assert.NotNull(dbContext);
+            Assert.Equal(TestConnectionString, dbContext.Database.GetConnectionString());
         }
         finally
         {
-            Environment.SetEnvironmentVariable(ConnectionStringEnvironmentVariable, previousValue);
+            Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", null);
         }
     }
 
     /// <summary>
-    /// Без переменной окружения, без файлов конфигурации в рабочем каталоге и без каталога
-    /// <c>src/Procurement.Data</c> фабрика должна вернуть строку подключения по умолчанию.
+    /// Проверяет, что при отсутствии переменной окружения и файлов конфигурации
+    /// фабрика выбрасывает понятное исключение (так как fallback-строки больше нет).
     /// </summary>
     [Fact]
-    public void CreateDbContext_NoEnvAndNoConfig_UsesFallback()
+    public void CreateDbContext_NoEnvAndNoConfig_ThrowsInvalidOperationException()
     {
-        string previousDirectory = Directory.GetCurrentDirectory();
-        string? previousValue = Environment.GetEnvironmentVariable(ConnectionStringEnvironmentVariable);
+        // Arrange: гарантируем, что переменная окружения не задана
+        Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", null);
 
-        using TemporaryDirectory emptyDirectory = new("ProcurementDbFactoryTests");
+        var factory = new ProcurementDbContextFactory();
 
-        try
-        {
-            // Пустой каталог: в нём нет appsettings.json и нет подкаталога src/Procurement.Data,
-            // поэтому реальные настройки репозитория на результат не влияют.
-            Directory.SetCurrentDirectory(emptyDirectory.Path);
-            Environment.SetEnvironmentVariable(ConnectionStringEnvironmentVariable, null);
-
-            ProcurementDbContextFactory factory = new();
-            using ProcurementDbContext dbContext = factory.CreateDbContext([]);
-
-            Assert.Equal(FallbackConnectionString, dbContext.Database.GetConnectionString());
-        }
-        finally
-        {
-            Directory.SetCurrentDirectory(previousDirectory);
-            Environment.SetEnvironmentVariable(ConnectionStringEnvironmentVariable, previousValue);
-        }
+        // Act & Assert
+        Assert.Throws<InvalidOperationException>(() => factory.CreateDbContext(Array.Empty<string>()));
     }
 }

@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
@@ -6,21 +8,29 @@ namespace Procurement.Data;
 
 /// <summary>
 /// Фабрика для создания <see cref="ProcurementDbContext"/> во время выполнения миграций (dotnet ef).
-/// Ищет <c>appsettings.json</c> и <c>appsettings.Development.json</c>, поднимаясь от каталога сборки вверх.
+/// Приоритет источников строки подключения: переменная окружения → appsettings.json (вверх по дереву).
 /// </summary>
 public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<ProcurementDbContext>
 {
     /// <inheritdoc />
     public ProcurementDbContext CreateDbContext(string[] args)
     {
-        IConfigurationRoot configuration = BuildConfiguration();
-        string? connectionString = configuration.GetConnectionString("DefaultConnection");
+        // 1. Сначала проверяем переменную окружения (приоритетный источник для CI и тестов).
+        string? connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
+
+        // 2. Если переменной нет — ищем в файлах конфигурации.
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            IConfigurationRoot configuration = BuildConfiguration();
+            connectionString = configuration.GetConnectionString("DefaultConnection");
+        }
 
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new InvalidOperationException(
                 "Не найдена строка подключения 'ConnectionStrings:DefaultConnection'. " +
-                "Убедитесь, что appsettings.Development.json (или appsettings.json) содержит строку подключения.");
+                "Задайте её через переменную окружения 'ConnectionStrings__DefaultConnection' " +
+                "или через appsettings.json / appsettings.Development.json.");
         }
 
         DbContextOptions<ProcurementDbContext> options = new DbContextOptionsBuilder<ProcurementDbContext>()
@@ -31,8 +41,8 @@ public class ProcurementDbContextFactory : IDesignTimeDbContextFactory<Procureme
     }
 
     /// <summary>
-    /// Строит конфигурацию, поднимаясь по дереву каталогов от каталога сборки
-    /// до первого каталога, где найден <c>appsettings.json</c> или <c>appsettings.Development.json</c>.
+    /// Строит конфигурацию из файлов appsettings.json, поднимаясь по дереву каталогов
+    /// от каталога сборки до первого каталога, где найден файл конфигурации.
     /// </summary>
     private static IConfigurationRoot BuildConfiguration()
     {
