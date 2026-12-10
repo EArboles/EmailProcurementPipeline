@@ -75,6 +75,22 @@ public class EmailReceivedConsumer(
     private const string ProcurementStateOpen = "Open";
 
     /// <summary>
+    /// Значение источника номера закупки «тема письма» в <see cref="ProcurementSettings.NumberSources"/> (ТЗ §6).
+    /// </summary>
+    private const string SubjectNumberSource = "subject";
+
+    /// <summary>
+    /// Значение источника номера закупки «PDF-документация» в <see cref="ProcurementSettings.NumberSources"/> (ТЗ §6).
+    /// </summary>
+    private const string PdfNumberSource = "pdf";
+
+    /// <summary>
+    /// Источники номера закупки, применяемые, если <see cref="ProcurementSettings.NumberSources"/> пуст
+    /// (защита от некорректной конфигурации: без источников объявление всегда попадало бы в ошибки).
+    /// </summary>
+    private static readonly string[] DefaultNumberSources = ["Subject", "Pdf"];
+
+    /// <summary>
     /// MIME-тип PDF-документа.
     /// </summary>
     private const string PdfContentType = "application/pdf";
@@ -258,9 +274,11 @@ public class EmailReceivedConsumer(
     private async Task ProcessAnnouncementAsync(ConsumeContext<EmailReceived> context, EmailReceived message)
     {
         // 1. Пробуем извлечь номер закупки из темы письма (ТЗ §6).
+        //    Какой из источников (тема или PDF) окажется приоритетным, решает 'Procurement:NumberSources'.
         string subjectNumber = ExtractProcurementNumber(message.Subject);
 
-        // 2. В любом случае ищем PDF-вложение (ТЗ §3.2.1): номер может быть только в документе.
+        // 2. Ищем PDF-вложение (ТЗ §3.2.1): из него берутся ответственный, срок, тип закупки,
+        //    а при включённом источнике "Pdf" — ещё и номер закупки.
         EmailAttachment? pdfAttachment = message.Attachments.FirstOrDefault(IsPdfAttachment);
         ProcurementData? procurementData = null;
         string? parseErrorMessage = null;
@@ -281,10 +299,10 @@ public class EmailReceivedConsumer(
 
                 case ParseStatus.NoDataFound:
                     // Документ прочитан, но обязательных полей в нём нет. Это не фатально:
-                    // если номер закупки указан в теме письма, объявление всё равно можно обработать.
+                    // номер закупки может быть указан в другом включённом источнике (например, в теме письма).
                     parseErrorMessage = parseResult.ErrorMessage;
                     logger.LogWarning(
-                        "В PDF-вложении письма {MessageId} не найдены данные закупки: {Reason}. Будет использован номер из темы письма, если он указан.",
+                        "В PDF-вложении письма {MessageId} не найдены данные закупки: {Reason}. Номер будет взят из другого источника 'Procurement:NumberSources', если он доступен.",
                         message.MessageId, parseResult.ErrorMessage);
                     break;
 
@@ -300,18 +318,12 @@ public class EmailReceivedConsumer(
             }
         }
 
-        // 3. Сохраняем или обновляем закупку, если парсинг прошёл успешно (переторжка не создаёт новую запись, ТЗ §7.1).
-        //    Возвращённая сущность нужна, чтобы связать вложения с закупкой (procurement_id, ТЗ §8).
-        ProcurementEntity? procurement = null;
-        if (procurementData is not null)
-            procurement = await UpsertProcurementAsync(procurementData, context.CancellationToken);
+        // 3. Определяем итоговый номер закупки по источникам ProcurementSettings.NumberSources (ТЗ §6):
+        //    учитываются только включённые источники, а порядок в списке задаёт приоритет.
+        //    Например, ["Subject", "Pdf"] — номер из темы важнее номера из документации, ["Pdf", "Subject"] — наоборот.
+        string? effectiveNumber = ResolveProcurementNumber(subjectNumber, procurementData?.Number);
 
-        // 4. Определяем итоговый номер закупки: приоритет у PDF, затем тема письма.
-        string? effectiveNumber = procurementData?.Number;
-        if (string.IsNullOrWhiteSpace(effectiveNumber) && subjectNumber != DefaultProcurementNumber)
-            effectiveNumber = subjectNumber;
-
-        // 5. Если номера нет ни в PDF, ни в теме — это ошибка, сохраняем письмо как Failed/Error.
+        // 4. Если номера нет ни в одном включённом источнике — это ошибка, сохраняем письмо как Failed/Error.
         //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
         if (string.IsNullOrWhiteSpace(effectiveNumber))
         {
@@ -319,10 +331,27 @@ public class EmailReceivedConsumer(
             await dbContext.SaveChangesAsync(context.CancellationToken);
 
             logger.LogWarning(
-                "В письме-объявлении {MessageId} не найден номер закупки ни в теме, ни в PDF (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
-                message.MessageId, parseErrorMessage ?? "нет PDF", EmailStatus.Failed);
+                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
+                message.MessageId,
+                string.Join(", ", GetNumberSources()),
+                parseErrorMessage ?? "нет PDF",
+                EmailStatus.Failed);
 
             return;
+        }
+
+        // 5. Сохраняем или обновляем закупку, если парсинг прошёл успешно (переторжка не создаёт новую запись, ТЗ §7.1).
+        //    Запись закупки всегда ведётся под итоговым номером: если номер выбран из темы письма,
+        //    он подставляется в данные из PDF, чтобы папка вложений и запись в БД не расходились.
+        //    Возвращённая сущность нужна, чтобы связать вложения с закупкой (procurement_id, ТЗ §8).
+        ProcurementEntity? procurement = null;
+        if (procurementData is not null)
+        {
+            ProcurementData dataToStore = string.Equals(procurementData.Number, effectiveNumber, StringComparison.Ordinal)
+                ? procurementData
+                : procurementData with { Number = effectiveNumber };
+
+            procurement = await UpsertProcurementAsync(dataToStore, context.CancellationToken);
         }
 
         // 6. Признак переторжки: тип из PDF либо ключевое слово в теме письма (ТЗ §3.2.3, §7.2).
@@ -366,6 +395,76 @@ public class EmailReceivedConsumer(
         logger.LogInformation(
             "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status}.",
             message.MessageId, emailEntity.Status);
+    }
+
+    /// <summary>
+    /// Возвращает список источников номера закупки из конфигурации (ТЗ §6).
+    /// Если список пуст или отсутствует, используются источники по умолчанию
+    /// (<see cref="DefaultNumberSources"/>), чтобы некорректная конфигурация не «убивала» обработку объявлений.
+    /// </summary>
+    /// <returns>Источники номера закупки в порядке приоритета.</returns>
+    private List<string> GetNumberSources()
+    {
+        List<string>? sources = procurementOptions.Value.NumberSources;
+
+        if (sources is null || sources.Count == 0)
+        {
+            logger.LogWarning(
+                "Список 'Procurement:NumberSources' не задан или пуст. Применяются источники по умолчанию: {Sources}.",
+                string.Join(", ", DefaultNumberSources));
+
+            return [.. DefaultNumberSources];
+        }
+
+        return sources;
+    }
+
+    /// <summary>
+    /// Определяет номер закупки по источникам из <see cref="ProcurementSettings.NumberSources"/> (ТЗ §6).
+    /// Источники перебираются в порядке конфигурации, побеждает первый, давший непустой номер:
+    /// <list type="bullet">
+    /// <item><c>Subject</c> — номер, извлечённый из темы письма;</item>
+    /// <item><c>Pdf</c> — номер, извлечённый из PDF-документации.</item>
+    /// </list>
+    /// Неизвестные значения источников игнорируются с предупреждением в логе, чтобы опечатка в конфигурации
+    /// не приводила к «тихому» отказу от номера.
+    /// </summary>
+    /// <param name="subjectNumber">Номер из темы письма либо <see cref="DefaultProcurementNumber"/>, если его нет.</param>
+    /// <param name="pdfNumber">Номер из PDF-документа либо <c>null</c>, если данные не извлечены.</param>
+    /// <returns>Выбранный номер закупки либо <c>null</c>, если ни один включённый источник номера не дал.</returns>
+    private string? ResolveProcurementNumber(string subjectNumber, string? pdfNumber)
+    {
+        foreach (string? source in GetNumberSources())
+        {
+            string? candidate = source?.Trim().ToLowerInvariant() switch
+            {
+                SubjectNumberSource => string.Equals(subjectNumber, DefaultProcurementNumber, StringComparison.Ordinal)
+                    ? null
+                    : subjectNumber,
+                PdfNumberSource => pdfNumber,
+                _ => null
+            };
+
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                logger.LogInformation(
+                    "Номер закупки {ProcurementNumber} выбран по источнику {NumberSource}.",
+                    candidate, source);
+
+                return candidate;
+            }
+
+            // Неизвестное (нераспознанное) имя источника: сообщаем в лог, чтобы исправить конфигурацию.
+            if (!string.IsNullOrWhiteSpace(source)
+                && source.Trim().ToLowerInvariant() is not (SubjectNumberSource or PdfNumberSource))
+            {
+                logger.LogWarning(
+                    "Неизвестный источник номера закупки {NumberSource} в 'Procurement:NumberSources'. Допустимые значения: {Subject}, {Pdf}.",
+                    source, SubjectNumberSource, PdfNumberSource);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

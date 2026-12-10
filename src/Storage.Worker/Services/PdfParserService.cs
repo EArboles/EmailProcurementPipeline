@@ -54,6 +54,20 @@ public sealed class PdfParserService(
     /// </summary>
     private const double LineYAxisTolerance = 2.0;
 
+    /// <summary>
+    /// Стратегия <see cref="PdfParsingSettings.FallbackOnNoMatch"/> «отправить в DLQ» (ТЗ §4.2):
+    /// при отсутствии данных парсер выбрасывает исключение, чтобы MassTransit выполнил retry и затем
+    /// переместил сообщение в очередь ошибок для ручного разбора.
+    /// </summary>
+    private const string FallbackDlq = "Dlq";
+
+    /// <summary>
+    /// Стратегия <see cref="PdfParsingSettings.FallbackOnNoMatch"/> «игнорировать» (ТЗ §4.2):
+    /// при отсутствии данных парсер возвращает <see cref="ParseStatus.NoDataFound"/>,
+    /// а решение о дальнейшей судьбе письма принимает вызывающий код.
+    /// </summary>
+    private const string FallbackIgnore = "Ignore";
+
     /// <inheritdoc />
     public Task<ParseResult> ParseAsync(byte[] pdfContent, CancellationToken cancellationToken = default)
     {
@@ -161,7 +175,9 @@ public sealed class PdfParserService(
         if (settings.Templates.Count == 0)
         {
             logger.LogWarning("В конфигурации 'PdfParsing:Templates' нет ни одного шаблона. Парсинг PDF невозможен.");
-            return ParseResult.NoDataFound("В конфигурации 'PdfParsing:Templates' не задано ни одного шаблона.");
+            return CreateNoDataFoundResult(
+                settings,
+                "В конфигурации 'PdfParsing:Templates' не задано ни одного шаблона.");
         }
 
         foreach (PdfParsingTemplate template in settings.Templates)
@@ -198,12 +214,51 @@ public sealed class PdfParserService(
             return ParseResult.Success(data);
         }
 
-        logger.LogWarning(
-            "Ни один шаблон из 'PdfParsing:Templates' не дал номер и ответственного. Действие по умолчанию: {FallbackOnNoMatch}.",
-            settings.FallbackOnNoMatch);
-
-        return ParseResult.NoDataFound(
+        return CreateNoDataFoundResult(
+            settings,
             "В документе не найдены обязательные поля: номер закупки и/или ответственный.");
+    }
+
+    /// <summary>
+    /// Формирует результат при отсутствии совпадений по всем шаблонам с учётом стратегии
+    /// <see cref="PdfParsingSettings.FallbackOnNoMatch"/> (ТЗ §4.2, §6):
+    /// <list type="bullet">
+    /// <item><c>Dlq</c> — выбрасывается <see cref="InvalidOperationException"/>, чтобы MassTransit
+    /// выполнил retry и отправил сообщение в DLQ;</item>
+    /// <item><c>Ignore</c> — возвращается <see cref="ParseResult.NoDataFound"/>, и решение принимает вызывающий код;</item>
+    /// <item>неизвестное значение — трактуется как <c>Ignore</c> с предупреждением в логе.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="settings">Настройки парсинга PDF.</param>
+    /// <param name="reason">Причина, по которой данные не найдены.</param>
+    /// <returns>Результат со статусом <see cref="ParseStatus.NoDataFound"/>, если стратегия — <c>Ignore</c>.</returns>
+    /// <exception cref="InvalidOperationException">Стратегия — <c>Dlq</c>: сообщение должно уйти в DLQ.</exception>
+    private ParseResult CreateNoDataFoundResult(PdfParsingSettings settings, string reason)
+    {
+        string fallback = settings.FallbackOnNoMatch?.Trim() ?? string.Empty;
+
+        if (string.Equals(fallback, FallbackDlq, StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogError(
+                "Данные закупки не извлечены ({Reason}). Стратегия 'PdfParsing:FallbackOnNoMatch' = {FallbackOnNoMatch}: сообщение будет отправлено в DLQ.",
+                reason, FallbackDlq);
+
+            throw new InvalidOperationException(
+                $"Данные закупки не извлечены из PDF-документа: {reason}");
+        }
+
+        if (!string.Equals(fallback, FallbackIgnore, StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogWarning(
+                "Неизвестное значение 'PdfParsing:FallbackOnNoMatch' = {FallbackOnNoMatch}. Применяется стратегия {DefaultFallback}.",
+                settings.FallbackOnNoMatch, FallbackIgnore);
+        }
+
+        logger.LogWarning(
+            "Данные закупки не извлечены ({Reason}). Стратегия 'PdfParsing:FallbackOnNoMatch' = {FallbackOnNoMatch}: возвращается статус {Status}.",
+            reason, settings.FallbackOnNoMatch, ParseStatus.NoDataFound);
+
+        return ParseResult.NoDataFound(reason);
     }
 
     /// <summary>

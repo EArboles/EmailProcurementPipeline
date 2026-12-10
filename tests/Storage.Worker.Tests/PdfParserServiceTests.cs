@@ -52,20 +52,32 @@ public sealed class PdfParserServiceTests
     private const string Responsible = "Иванов И.И.";
 
     /// <summary>
+    /// Стратегия <c>PdfParsing:FallbackOnNoMatch</c> «отправить сообщение в DLQ» (ТЗ §4.2).
+    /// </summary>
+    private const string FallbackDlq = "Dlq";
+
+    /// <summary>
+    /// Стратегия <c>PdfParsing:FallbackOnNoMatch</c> «вернуть <see cref="ParseStatus.NoDataFound"/>» (ТЗ §4.2).
+    /// </summary>
+    private const string FallbackIgnore = "Ignore";
+
+    /// <summary>
     /// Создаёт тестируемый сервис с настройками по умолчанию и <see cref="NullLogger{T}"/>.
     /// </summary>
+    /// <param name="fallbackOnNoMatch">Стратегия при отсутствии совпадений по шаблонам.</param>
     /// <returns>Экземпляр <see cref="PdfParserService"/>.</returns>
-    private static PdfParserService CreateService() =>
-        new(Options.Create(CreateSettings()), NullLogger<PdfParserService>.Instance);
+    private static PdfParserService CreateService(string fallbackOnNoMatch = FallbackIgnore) =>
+        new(Options.Create(CreateSettings(fallbackOnNoMatch)), NullLogger<PdfParserService>.Instance);
 
     /// <summary>
     /// Создаёт настройки парсинга с одним шаблоном "Default" (регулярки из ТЗ §6).
     /// </summary>
+    /// <param name="fallbackOnNoMatch">Стратегия при отсутствии совпадений по шаблонам.</param>
     /// <returns>Настройки парсинга PDF.</returns>
-    private static PdfParsingSettings CreateSettings() => new()
+    private static PdfParsingSettings CreateSettings(string fallbackOnNoMatch) => new()
     {
         RebookingKeyword = RebookingKeyword,
-        FallbackOnNoMatch = "Dlq",
+        FallbackOnNoMatch = fallbackOnNoMatch,
         Templates =
         [
             new PdfParsingTemplate
@@ -110,11 +122,11 @@ public sealed class PdfParserServiceTests
     }
 
     /// <summary>
-    /// Нет обязательных полей: документ читается, но номер и ответственный не найдены —
-    /// возвращается статус <see cref="ParseStatus.NoDataFound"/> с причиной.
+    /// Нет обязательных полей, стратегия <c>Ignore</c>: документ читается, но номер и ответственный не найдены —
+    /// возвращается статус <see cref="ParseStatus.NoDataFound"/> с причиной (без исключения).
     /// </summary>
     [Fact]
-    public async Task ParseAsync_DocumentWithoutRequiredFields_ReturnsNoDataFound()
+    public async Task ParseAsync_DocumentWithoutRequiredFields_WithIgnoreFallback_ReturnsNoDataFound()
     {
         // Arrange
         byte[] pdf = PdfTestHelper.CreatePdf(
@@ -122,13 +134,32 @@ public sealed class PdfParserServiceTests
             "Просто текст, который не содержит обязательных полей.");
 
         // Act
-        ParseResult result = await CreateService().ParseAsync(pdf);
+        ParseResult result = await CreateService(FallbackIgnore).ParseAsync(pdf);
 
         // Assert
         Assert.Equal(ParseStatus.NoDataFound, result.Status);
         Assert.False(result.IsSuccess);
         Assert.Null(result.Data);
         Assert.False(string.IsNullOrWhiteSpace(result.ErrorMessage));
+    }
+
+    /// <summary>
+    /// Нет обязательных полей, стратегия <c>Dlq</c>: парсер выбрасывает <see cref="InvalidOperationException"/>,
+    /// чтобы MassTransit выполнил retry и отправил сообщение в DLQ (ТЗ §4.2).
+    /// </summary>
+    [Fact]
+    public async Task ParseAsync_DocumentWithoutRequiredFields_WithDlqFallback_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        byte[] pdf = PdfTestHelper.CreatePdf(
+            "Документ без данных о закупке",
+            "Просто текст, который не содержит обязательных полей.");
+
+        // Act & Assert
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => CreateService(FallbackDlq).ParseAsync(pdf));
+
+        Assert.False(string.IsNullOrWhiteSpace(exception.Message));
     }
 
     /// <summary>

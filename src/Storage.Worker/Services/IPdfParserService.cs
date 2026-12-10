@@ -15,8 +15,13 @@ public interface IPdfParserService
     /// <param name="cancellationToken">Токен отмены операции.</param>
     /// <returns>
     /// Результат с явным статусом: <see cref="ParseStatus.Success"/> с данными закупки,
-    /// <see cref="ParseStatus.NoDataFound"/> — если не найдены номер и/или ответственный,
+    /// <see cref="ParseStatus.NoDataFound"/> — если не найдены номер и/или ответственный
+    /// (только при <c>PdfParsing:FallbackOnNoMatch = "Ignore"</c>),
     /// <see cref="ParseStatus.InvalidDocument"/> — если PDF повреждён или не содержит текста.
     /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// Обязательные поля не найдены, а стратегия <c>PdfParsing:FallbackOnNoMatch</c> требует
+    /// отправить сообщение в DLQ (<c>Dlq</c>).
+    /// </exception>
     Task<ParseResult> ParseAsync(byte[] pdfContent, CancellationToken cancellationToken = default);
 }

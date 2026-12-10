@@ -31,6 +31,12 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private const string ProcurementNumber = "ЗК-2024-00123";
 
     /// <summary>
+    /// Номер закупки из темы письма, отличный от номера из PDF-документа:
+    /// используется для проверки приоритета источников <c>Procurement:NumberSources</c>.
+    /// </summary>
+    private const string SubjectProcurementNumber = "ЗК-2024-77777";
+
+    /// <summary>
     /// Домашний домен: письма с него считаются объявлениями закупок (ТЗ §3.2.1).
     /// </summary>
     private const string HomeDomain = "home-domain.local";
@@ -159,8 +165,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// Создаёт тестируемый консьюмер с InMemory-контекстом БД, моками файлового хранилища,
     /// парсера PDF и публикации событий. Домашний домен задаётся через настройки <c>Mail</c>.
     /// </summary>
+    /// <param name="numberSources">
+    /// Источники номера закупки (<c>Procurement:NumberSources</c>). По умолчанию — <c>["Subject", "Pdf"]</c>.
+    /// </param>
     /// <returns>Экземпляр <see cref="EmailReceivedConsumer"/>.</returns>
-    private EmailReceivedConsumer CreateConsumer() =>
+    private EmailReceivedConsumer CreateConsumer(IEnumerable<string>? numberSources = null) =>
         new(
             NullLogger<EmailReceivedConsumer>.Instance,
             _dbContext,
@@ -174,7 +183,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Options.Create(new ProcurementSettings
             {
                 NumberRegex = @"\b[А-ЯA-Z]{2,4}-\d{4}-\d{3,6}\b",
-                NumberSources = ["Subject", "Pdf"],
+                NumberSources = numberSources is null ? ["Subject", "Pdf"] : [.. numberSources],
                 RebookingKeyword = "Переторжка"
             }),
             _publishEndpointMock.Object,
@@ -524,6 +533,176 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(EmailStatus.Processed, entity.Status);
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+    }
+
+    /// <summary>
+    /// Источники номера <c>["Subject", "Pdf"]</c>: номер из темы письма приоритетнее номера из PDF.
+    /// Папка вложения и запись закупки ведутся под номером из темы (ТЗ §6, §7.1).
+    /// </summary>
+    [Fact]
+    public async Task Consume_NumberSourcesSubjectFirst_TakesNumberFromSubject()
+    {
+        // Arrange: парсер PDF извлекает другой номер (ProcurementNumber), в теме — SubjectProcurementNumber.
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {SubjectProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer(["Subject", "Pdf"]);
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: файлы и закупка привязаны к номеру из темы письма.
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == SubjectProcurementNumber),
+                It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(SubjectProcurementNumber, procurement.Number);
+        Assert.Equal(Responsible, procurement.Responsible);
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Announcement, entity.Classification);
+    }
+
+    /// <summary>
+    /// Источники номера <c>["Pdf", "Subject"]</c>: номер из PDF приоритетнее номера из темы письма.
+    /// Папка вложения и запись закупки ведутся под номером из документа (ТЗ §6, §7.1).
+    /// </summary>
+    [Fact]
+    public async Task Consume_NumberSourcesPdfFirst_TakesNumberFromPdf()
+    {
+        // Arrange: в теме — SubjectProcurementNumber, парсер PDF возвращает ProcurementNumber.
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {SubjectProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer(["Pdf", "Subject"]);
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: файлы и закупка привязаны к номеру из PDF.
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == ProcurementNumber),
+                It.Is<string>(contractor => string.IsNullOrEmpty(contractor)),
+                It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(ProcurementNumber, procurement.Number);
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+    }
+
+    /// <summary>
+    /// Источники номера <c>["Pdf", "Subject"]</c>, но PDF не содержит данных:
+    /// номер берётся из следующего включённого источника — темы письма (ТЗ §6).
+    /// </summary>
+    [Fact]
+    public async Task Consume_NumberSourcesPdfFirstWithoutPdfData_FallsBackToSubjectNumber()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.NoDataFound);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {SubjectProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer(["Pdf", "Subject"]);
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: использован номер из темы, закупка не создаётся (данных из PDF нет).
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == SubjectProcurementNumber),
+                It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+    }
+
+    /// <summary>
+    /// Источники номера <c>["Subject"]</c> (PDF исключён): номер из документа игнорируется,
+    /// даже если парсинг успешен; остальные данные закупки (ответственный, срок, тип) из PDF сохраняются
+    /// под номером из темы письма (ТЗ §6, §7.1).
+    /// </summary>
+    [Fact]
+    public async Task Consume_NumberSourcesWithoutPdf_UsesSubjectNumberAndKeepsPdfData()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {SubjectProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer(["Subject"]);
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        _fileStorageMock.Verify(
+            service => service.SaveAttachmentAsync(
+                It.Is<string>(number => number == SubjectProcurementNumber),
+                It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        ProcurementEntity procurement = await _dbContext.Procurements.SingleAsync();
+        Assert.Equal(SubjectProcurementNumber, procurement.Number);
+        Assert.Equal(Responsible, procurement.Responsible);
+        Assert.Equal(new DateOnly(2024, 12, 1), procurement.Deadline);
+    }
+
+    /// <summary>
+    /// Источники номера <c>["Pdf"]</c> (тема исключена), а в PDF данных нет:
+    /// номер не найден ни в одном включённом источнике — письмо сохраняется как <c>Error</c>,
+    /// вложения не сохраняются (ТЗ §6).
+    /// </summary>
+    [Fact]
+    public async Task Consume_NumberSourcesPdfOnlyWithoutPdfData_StoresErrorAndSkipsFiles()
+    {
+        // Arrange
+        SetupParserResult(ParseStatus.NoDataFound);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {SubjectProcurementNumber}",
+            CreateAttachment());
+
+        EmailReceivedConsumer consumer = CreateConsumer(["Pdf"]);
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert
+        VerifyAttachmentNeverSaved();
+        VerifyAutoReplyNeverPublished();
+        Assert.Equal(0, await _dbContext.Procurements.CountAsync());
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Failed, entity.Status);
+        Assert.Equal(EmailClassification.Error, entity.Classification);
+        Assert.Equal(0, await _dbContext.Attachments.CountAsync());
     }
 
     /// <summary>

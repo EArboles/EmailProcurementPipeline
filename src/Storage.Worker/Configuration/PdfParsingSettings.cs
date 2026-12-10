@@ -18,8 +18,14 @@ public class PdfParsingSettings
     public string RebookingKeyword { get; set; } = "Переторжка";
 
     /// <summary>
-    /// Действие при отсутствии совпадений по всем шаблонам (например, <c>Dlq</c>). Задел на будущее:
-    /// используется обработчиком для выбора стратегии, сам парсер в этом случае возвращает <c>null</c>.
+    /// Стратегия при отсутствии совпадений по всем шаблонам (ТЗ §6, §4.2):
+    /// <list type="bullet">
+    /// <item><c>Dlq</c> — парсер выбрасывает <see cref="InvalidOperationException"/>,
+    /// чтобы MassTransit выполнил retry и отправил сообщение в DLQ;</item>
+    /// <item><c>Ignore</c> — парсер возвращает результат со статусом <c>NoDataFound</c>,
+    /// и решение принимает вызывающий код (например, берёт номер из темы письма).</item>
+    /// </list>
+    /// Неизвестное значение трактуется как <c>Ignore</c> с предупреждением в логе.
     /// </summary>
     public string FallbackOnNoMatch { get; set; } = "Dlq";
 }

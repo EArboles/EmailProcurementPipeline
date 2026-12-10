@@ -54,16 +54,30 @@ public sealed class PdfParserServiceTemplateTests
     private const string SecondNumber = "ЗК-2024-99999";
 
     /// <summary>
-    /// Создаёт сервис парсинга с заданным набором шаблонов.
+    /// Создаёт сервис парсинга со стратегией <c>Ignore</c> (отсутствие данных возвращается как <c>NoDataFound</c>).
     /// </summary>
     /// <param name="templates">Шаблоны извлечения данных (применяются по порядку).</param>
     /// <returns>Экземпляр <see cref="PdfParserService"/>.</returns>
     private static PdfParserService CreateService(params PdfParsingTemplate[] templates) =>
+        CreateService("Ignore", templates);
+
+    /// <summary>
+    /// Создаёт сервис парсинга с заданным набором шаблонов и стратегией при отсутствии совпадений.
+    /// </summary>
+    /// <param name="fallbackOnNoMatch">
+    /// Стратегия при отсутствии совпадений по шаблонам: <c>Ignore</c> — вернуть <c>NoDataFound</c>,
+    /// <c>Dlq</c> — выбросить исключение.
+    /// </param>
+    /// <param name="templates">Шаблоны извлечения данных (применяются по порядку).</param>
+    /// <returns>Экземпляр <see cref="PdfParserService"/>.</returns>
+    private static PdfParserService CreateService(
+        string fallbackOnNoMatch,
+        params PdfParsingTemplate[] templates) =>
         new(
             Options.Create(new PdfParsingSettings
             {
                 RebookingKeyword = "Переторжка",
-                FallbackOnNoMatch = "Dlq",
+                FallbackOnNoMatch = fallbackOnNoMatch,
                 Templates = [.. templates]
             }),
             NullLogger<PdfParserService>.Instance);
