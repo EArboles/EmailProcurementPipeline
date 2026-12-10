@@ -49,10 +49,8 @@ ReportingSettings reportingSettings = builder.Configuration
 // а по расписанию — после истечения срока подачи заявок (ТЗ §3.3.1).
 builder.Services.AddQuartz(quartz =>
 {
-    // Создание экземпляров Job через контейнер DI: конструктор ProcurementReportJob получает зависимости
-    // (IServiceScopeFactory, IOptions, ILogger), поэтому фабрика Quartz по умолчанию не подходит.
-    quartz.UseMicrosoftDependencyInjectionJobFactory();
-
+    // Microsoft DI — поведение по умолчанию в Quartz 3.3.2+;
+    // ProcurementReportJob получает зависимости через конструктор.
     JobKey reportJobKey = new(nameof(ProcurementReportJob));
 
     quartz.AddJob<ProcurementReportJob>(options => options.WithIdentity(reportJobKey))
