@@ -30,4 +30,33 @@ public sealed class ReportingSettingsTests
 
         Assert.Equal(string.Empty, settings.RootPath);
     }
+
+    /// <summary>
+    /// Настройки дайджеста инициализированы по умолчанию: расписание 18:30, окно 24 часа,
+    /// пустой список получателей (заполняется в production-конфигурации, ТЗ §3.3.2, §3.3.3).
+    /// </summary>
+    [Fact]
+    public void ReportingSettings_Digest_DefaultsToDailyScheduleAndTwentyFourHourWindow()
+    {
+        ReportingSettings settings = new();
+
+        Assert.NotNull(settings.Digest);
+        Assert.Equal("0 30 18 * * ?", settings.Digest.Schedule);
+        Assert.Equal(24, settings.Digest.WindowHours);
+        Assert.Empty(settings.Digest.Recipients);
+    }
+
+    /// <summary>
+    /// Значения по умолчанию <see cref="DigestSettings"/> совпадают со значениями,
+    /// которые ожидает планировщик Quartz.NET и сервис формирования дайджеста.
+    /// </summary>
+    [Fact]
+    public void DigestSettings_NewInstance_HasDailyScheduleAndEmptyRecipients()
+    {
+        DigestSettings settings = new();
+
+        Assert.Equal("0 30 18 * * ?", settings.Schedule);
+        Assert.Equal(24, settings.WindowHours);
+        Assert.Empty(settings.Recipients);
+    }
 }
