@@ -4,18 +4,26 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- XML-комментарии на русском включаются в Swagger; 1591 (нет комментария) ошибкой не считаем. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <!-- Локальные учётные данные RabbitMQ/PostgreSQL хранятся в User Secrets, а не в репозитории. -->
+    <UserSecretsId>dotnet-Procurement.Api-3f1c8a52-6d47-4e0b-9a3e-5b0c7d1e2f43</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="MassTransit.RabbitMQ" Version="8.3.6" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="8.0.11" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="8.0.11" />
     <PackageReference Include="Serilog.AspNetCore" Version="8.0.3" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Procurement.Data\Procurement.Data.csproj" />
     <ProjectReference Include="..\Procurement.Shared\Procurement.Shared.csproj" />
   </ItemGroup>
 
 </Project>
+
