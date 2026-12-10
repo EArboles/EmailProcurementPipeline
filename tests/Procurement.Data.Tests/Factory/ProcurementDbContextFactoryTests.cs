@@ -13,6 +13,7 @@ namespace Procurement.Data.Tests.Factory;
 /// поэтому входят в коллекцию <see cref="PostgreSqlCollection"/> без параллельного выполнения.
 /// </remarks>
 [Collection(PostgreSqlCollection.Name)]
+[Trait("Category", "Integration")]
 public sealed class ProcurementDbContextFactoryTests
 {
     /// <summary>
