@@ -3,6 +3,7 @@ using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Procurement.Data;
 using Procurement.Data.Entities;
@@ -33,6 +34,21 @@ public sealed class DigestServiceTests : IDisposable
     /// Настраивает QuestPDF до генерации PDF внутри тестируемого кода.
     /// </summary>
     static DigestServiceTests() => PdfTestHelper.EnsureConfigured();
+
+    /// <summary>
+    /// Фиксированное «текущее» время теста (UTC): дайджест формируется за 10.05.2026.
+    /// </summary>
+    private static readonly DateTimeOffset TestNow = new(2026, 5, 10, 20, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// Виртуальное время теста: позволяет сдвигать «сейчас» вперёд и проверять окно дайджеста.
+    /// </summary>
+    private readonly FakeTimeProvider _timeProvider = new(TestNow);
+
+    /// <summary>
+    /// Текущее время UTC по виртуальным часам теста.
+    /// </summary>
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
     /// <summary>Временный каталог файлового хранилища, удаляемый после теста.</summary>
     private readonly TemporaryDirectory _storageDirectory = new("DigestServiceTests");
@@ -81,7 +97,7 @@ public sealed class DigestServiceTests : IDisposable
         Path.Combine(
             _storageDirectory.Path,
             "digests",
-            $"{DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.pdf");
+            $"{DateOnly.FromDateTime(UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.pdf");
 
     /// <summary>
     /// Создаёт тестируемый сервис с заданными настройками.
@@ -105,6 +121,7 @@ public sealed class DigestServiceTests : IDisposable
                 Digest = digestSettings
             }),
             _publishEndpointMock.Object,
+            _timeProvider,
             NullLogger<DigestService>.Instance);
     }
 
@@ -116,7 +133,7 @@ public sealed class DigestServiceTests : IDisposable
     /// <param name="type">Тип закупки.</param>
     /// <param name="updatedAt">Время последнего обновления (UTC); по умолчанию — час назад.</param>
     /// <returns>Сущность закупки.</returns>
-    private static ProcurementEntity CreateProcurement(
+    private ProcurementEntity CreateProcurement(
         string number,
         string state = "Reported",
         string type = "Primary",
@@ -125,10 +142,10 @@ public sealed class DigestServiceTests : IDisposable
             Number = number,
             Type = type,
             Responsible = "Иванов И.И.",
-            Deadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)),
+            Deadline = DateOnly.FromDateTime(UtcNow.AddDays(-1)),
             State = state,
-            CreatedAt = DateTime.UtcNow.AddDays(-5),
-            UpdatedAt = updatedAt ?? DateTime.UtcNow.AddHours(-1)
+            CreatedAt = UtcNow.AddDays(-5),
+            UpdatedAt = updatedAt ?? UtcNow.AddHours(-1)
         };
 
     /// <summary>
@@ -138,14 +155,14 @@ public sealed class DigestServiceTests : IDisposable
     /// <param name="contractor">Имя контрагента.</param>
     /// <param name="fileName">Имя файла.</param>
     /// <returns>Сущность вложения.</returns>
-    private static AttachmentEntity CreateAttachment(Guid procurementId, string? contractor, string fileName) => new()
+    private AttachmentEntity CreateAttachment(Guid procurementId, string? contractor, string fileName) => new()
     {
         MessageId = Guid.NewGuid(),
         ProcurementId = procurementId,
         Contractor = contractor,
         FileName = fileName,
         StoragePath = $"2024/{procurementId}/{fileName}",
-        SavedAt = DateTime.UtcNow.AddDays(-1)
+        SavedAt = UtcNow.AddDays(-1)
     };
 
     /// <summary>
@@ -185,7 +202,7 @@ public sealed class DigestServiceTests : IDisposable
         ProcurementEntity rebooking = CreateProcurement(
             RebookingNumber,
             type: "Rebooking",
-            updatedAt: DateTime.UtcNow.AddHours(-2));
+            updatedAt: UtcNow.AddHours(-2));
 
         await SeedAsync(primary, rebooking);
         await SeedAttachmentsAsync(
@@ -213,13 +230,13 @@ public sealed class DigestServiceTests : IDisposable
         // Assert: событие рассылки опубликовано с корректными полями.
         Assert.NotNull(_publishedMessage);
         Assert.Equal(digestPath, _publishedMessage!.DigestPath);
-        Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow), _publishedMessage.DigestDate);
+        Assert.Equal(DateOnly.FromDateTime(UtcNow), _publishedMessage.DigestDate);
         Assert.Equal([Recipient], _publishedMessage.Recipients);
         Assert.Equal(
-            $"Дайджест закупок за {DateOnly.FromDateTime(DateTime.UtcNow):dd.MM.yyyy}",
+            $"Дайджест закупок за {DateOnly.FromDateTime(UtcNow):dd.MM.yyyy}",
             _publishedMessage.Subject);
         Assert.Contains("были завершены 2 торгов", _publishedMessage.Body);
-        Assert.Equal($"digest-{DateOnly.FromDateTime(DateTime.UtcNow):yyyy-MM-dd}", _publishedMessage.CorrelationId);
+        Assert.Equal($"digest-{DateOnly.FromDateTime(UtcNow):yyyy-MM-dd}", _publishedMessage.CorrelationId);
 
         _publishEndpointMock.Verify(
             endpoint => endpoint.Publish(It.IsAny<DigestReady>(), It.IsAny<CancellationToken>()),
@@ -265,7 +282,7 @@ public sealed class DigestServiceTests : IDisposable
         // Arrange
         ProcurementEntity procurement = CreateProcurement(
             PrimaryNumber,
-            updatedAt: DateTime.UtcNow.AddHours(-30));
+            updatedAt: UtcNow.AddHours(-30));
 
         await SeedAsync(procurement);
 
@@ -301,6 +318,38 @@ public sealed class DigestServiceTests : IDisposable
 
         // Assert
         Assert.Null(digestPath);
+        Assert.Null(_publishedMessage);
+    }
+
+    /// <summary>
+    /// Симуляция нескольких дней через <see cref="FakeTimeProvider"/>: в первый день закупка
+    /// попадает в окно дайджеста, а после сдвига времени вперёд за пределы <c>WindowHours</c>
+    /// окно становится пустым — новый дайджест не формируется.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_FakeTimeProviderAdvancedBeyondWindow_ReturnsNull()
+    {
+        // Arrange: закупка завершена час назад по «виртуальным» часам.
+        await SeedAsync(CreateProcurement(PrimaryNumber));
+
+        DigestService service = CreateService(windowHours: 24);
+
+        // Act 1: первый запуск — закупка ещё в окне.
+        string? firstDigestPath = await service.RunAsync();
+
+        // Assert 1: дайджест сформирован.
+        Assert.Equal(GetExpectedDigestPath(), firstDigestPath);
+        Assert.NotNull(_publishedMessage);
+
+        // Act 2: прошло двое суток — закупка вышла из 24-часового окна.
+        _timeProvider.Advance(TimeSpan.FromDays(2));
+
+        // Assert 2: дайджест не формируется и событие не публикуется повторно.
+        _publishedMessage = null;
+
+        string? secondDigestPath = await service.RunAsync();
+
+        Assert.Null(secondDigestPath);
         Assert.Null(_publishedMessage);
     }
 

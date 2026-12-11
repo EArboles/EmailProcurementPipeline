@@ -10,11 +10,18 @@ namespace Ingestion.Worker;
 
 /// <summary>
 /// Эмулятор почтового источника (MVP, ТЗ §3.1.1).
-/// Генерирует фиксированный набор писем (объявление, два отклика и автоответ-робот)
+/// Генерирует набор писем (объявление, два отклика, автоответ-робот и письмо с инструкцией «КИМ»)
 /// и возвращает их как поток <see cref="IAsyncEnumerable{T}"/> вместо немедленной публикации в шину.
+/// Количество писем задаётся параметром <c>messageCount</c>: шаблонный набор повторяется циклами,
+/// что позволяет использовать источник как в обычных тестах (5 писем), так и в нагрузочных (сотни писем).
 /// </summary>
 public class EmulatorMailSource : IMailSource
 {
+    /// <summary>
+    /// Количество писем, генерируемых эмулятором по умолчанию (один полный шаблонный цикл).
+    /// </summary>
+    public const int DefaultMessageCount = 5;
+
     /// <summary>
     /// Задержка между письмами по умолчанию (5 секунд), эмулирующая реальное поступление почты.
     /// </summary>
@@ -26,17 +33,47 @@ public class EmulatorMailSource : IMailSource
     private readonly TimeSpan _delayBetweenEmails;
 
     /// <summary>
-    /// Создаёт эмулятор источника писем с задержкой по умолчанию (5 секунд между письмами).
+    /// Поставщик текущего времени (UTC): используется для <c>OccurredAt</c> и <c>ReceivedAt</c>.
+    /// В тестах подменяется <c>FakeTimeProvider</c>, чтобы сдвигать время вперёд.
     /// </summary>
-    public EmulatorMailSource() : this(DefaultDelayBetweenEmails)
-    {
-    }
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
-    /// Создаёт эмулятор источника писем с заданной задержкой между письмами.
+    /// Сколько писем отдаст источник за одно чтение потока.
+    /// Набор шаблонов (объявление, два отклика, робот, «КИМ») повторяется циклами,
+    /// а последний цикл обрезается до нужного количества.
     /// </summary>
-    /// <param name="delayBetweenEmails">Задержка между письмами (в тестах — <see cref="TimeSpan.Zero"/>).</param>
-    public EmulatorMailSource(TimeSpan delayBetweenEmails) => _delayBetweenEmails = delayBetweenEmails;
+    private readonly int _messageCount;
+
+    /// <summary>
+    /// Создаёт эмулятор источника писем.
+    /// </summary>
+    /// <param name="timeProvider">
+    /// Поставщик текущего времени (UTC): используется для <c>OccurredAt</c> и <c>ReceivedAt</c>.
+    /// В приложении — <see cref="TimeProvider.System"/> (внедряется через DI), в тестах — <c>FakeTimeProvider</c>.
+    /// </param>
+    /// <param name="delayBetweenEmails">
+    /// Задержка между письмами; по умолчанию 5 секунд. В тестах задаётся <see cref="TimeSpan.Zero"/>.
+    /// </param>
+    /// <param name="messageCount">
+    /// Сколько писем сгенерировать за одно чтение потока. По умолчанию —
+    /// <see cref="DefaultMessageCount"/> (один полный шаблонный цикл из пяти писем).
+    /// В нагрузочных тестах задаётся, например, 500.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="messageCount"/> меньше либо равен нулю.
+    /// </exception>
+    public EmulatorMailSource(
+        TimeProvider timeProvider,
+        TimeSpan? delayBetweenEmails = null,
+        int messageCount = DefaultMessageCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(messageCount, 1);
+
+        _timeProvider = timeProvider;
+        _delayBetweenEmails = delayBetweenEmails ?? DefaultDelayBetweenEmails;
+        _messageCount = messageCount;
+    }
 
     /// <summary>
     /// Фиксированная дата создания/изменения документов PDF.
@@ -98,10 +135,36 @@ public class EmulatorMailSource : IMailSource
     }
 
     /// <summary>
-    /// Формирует набор тестовых писем: объявление закупки, два отклика контрагентов и письмо-робот.
+    /// Формирует поток писем заданного размера: шаблонный набор повторяется циклами
+    /// (объявление → два отклика → робот → «КИМ»), последний цикл обрезается по <see cref="_messageCount"/>.
+    /// Метки времени берутся из поставщика времени на момент создания каждого письма,
+    /// поэтому в тестах их можно сдвигать вперёд между письмами.
     /// </summary>
-    /// <returns>Последовательность писем <see cref="EmailReceived"/>.</returns>
-    private static IEnumerable<EmailReceived> BuildMessages()
+    /// <returns>Последовательность писем <see cref="EmailReceived"/> нужной длины.</returns>
+    private IEnumerable<EmailReceived> BuildMessages()
+    {
+        int produced = 0;
+
+        while (produced < _messageCount)
+        {
+            foreach (EmailReceived message in BuildTemplateMessages())
+            {
+                if (produced >= _messageCount)
+                    yield break;
+
+                produced++;
+                yield return message;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Формирует один шаблонный набор тестовых писем: объявление закупки, два отклика контрагентов,
+    /// письмо-робот и письмо с инструкцией маршрутизации «КИМ».
+    /// Метки времени берутся из поставщика времени, поэтому в тестах их можно сдвигать вперёд.
+    /// </summary>
+    /// <returns>Последовательность из пяти писем <see cref="EmailReceived"/>.</returns>
+    private IEnumerable<EmailReceived> BuildTemplateMessages()
     {
         // 1. Объявление закупки (от домашнего домена). Байты берутся из кэша —
         // повторная генерация не выполняется, содержимое идентично между запусками.
@@ -112,14 +175,14 @@ public class EmulatorMailSource : IMailSource
         {
             MessageId = announcementId,
             // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
-            OccurredAt = DateTime.UtcNow,
+            OccurredAt = _timeProvider.GetUtcNow().UtcDateTime,
             CorrelationId = announcementId.ToString(),
             From = "ivanov@home-domain.local",
             To = ["contractor1@romashka.ru", "contractor2@luka.ru"],
             Cc = ["procurement@home-domain.local"],
             Subject = "Объявление закупки ЗК-2026-00123",
             Body = "Направляем документацию по закупке ЗК-2026-00123.",
-            ReceivedAt = DateTime.UtcNow,
+            ReceivedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
@@ -141,13 +204,13 @@ public class EmulatorMailSource : IMailSource
         {
             MessageId = firstProposalId,
             // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
-            OccurredAt = DateTime.UtcNow,
+            OccurredAt = _timeProvider.GetUtcNow().UtcDateTime,
             CorrelationId = firstProposalId.ToString(),
             From = "manager@romashka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
             Body = "Направляем коммерческое предложение по закупке.",
-            ReceivedAt = DateTime.UtcNow,
+            ReceivedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
@@ -169,13 +232,13 @@ public class EmulatorMailSource : IMailSource
         {
             MessageId = secondProposalId,
             // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
-            OccurredAt = DateTime.UtcNow,
+            OccurredAt = _timeProvider.GetUtcNow().UtcDateTime,
             CorrelationId = secondProposalId.ToString(),
             From = "manager@luka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Re: Предложение по закупке ЗК-2026-00123",
             Body = "Направляем коммерческое предложение по закупке.",
-            ReceivedAt = DateTime.UtcNow,
+            ReceivedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Headers = new() { { "Auto-Submitted", "no" } },
             Attachments =
             [
@@ -196,13 +259,13 @@ public class EmulatorMailSource : IMailSource
         {
             MessageId = autoReplyId,
             // Метка времени создания события и идентификатор корреляции для сквозной трассировки (ТЗ §4.4, §5.2).
-            OccurredAt = DateTime.UtcNow,
+            OccurredAt = _timeProvider.GetUtcNow().UtcDateTime,
             CorrelationId = autoReplyId.ToString(),
             From = "noreply@romashka.ru",
             To = ["procurement@home-domain.local"],
             Subject = "Автоответ: Re: Предложение по закупке ЗК-2026-00123",
             Body = "Это автоматическое сообщение. Пожалуйста, не отвечайте на него.",
-            ReceivedAt = DateTime.UtcNow,
+            ReceivedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Headers = new() { { "Auto-Submitted", "auto-replied" } }
         };
 
@@ -213,13 +276,13 @@ public class EmulatorMailSource : IMailSource
         yield return new EmailReceived
         {
             MessageId = kimMessageId,
-            OccurredAt = DateTime.UtcNow,
+            OccurredAt = _timeProvider.GetUtcNow().UtcDateTime,
             CorrelationId = kimMessageId.ToString(),
             From = "secretary@home-domain.local", // От домашнего домена, но не объявление
             To = ["procurement@home-domain.local"],
             Subject = "Секретная закупка КИМ",
             Body = "Просьба передать это письмо в отдел КИМ. Не обрабатывать как закупку.",
-            ReceivedAt = DateTime.UtcNow,
+            ReceivedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Headers = new() { { "Auto-Submitted", "no" } }
             // Вложений нет, чтобы не мешать проверке
         };

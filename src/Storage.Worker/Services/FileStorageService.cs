@@ -11,7 +11,14 @@ namespace Storage.Worker.Services;
 /// </summary>
 /// <param name="options">Настройки файлового хранилища (корневой путь).</param>
 /// <param name="logger">Логгер.</param>
-public partial class FileStorageService(IOptions<StorageSettings> options, ILogger<FileStorageService> logger) : IFileStorageService
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC): используется для года в пути и уникальной метки времени
+/// в имени файла. В тестах подменяется <c>FakeTimeProvider</c>.
+/// </param>
+public partial class FileStorageService(
+    IOptions<StorageSettings> options,
+    ILogger<FileStorageService> logger,
+    TimeProvider timeProvider) : IFileStorageService
 {
     /// <summary>
     /// Имя подкаталога для вложений переторжки (согласно ТЗ §3.2.3).
@@ -157,7 +164,7 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     /// <param name="directory">Каталог, в котором сохраняется файл.</param>
     /// <param name="fileName">Исходное (очищенное) имя файла.</param>
     /// <returns>Полный путь, по которому файл ещё не существует.</returns>
-    private static string ResolveUniquePath(string directory, string fileName)
+    private string ResolveUniquePath(string directory, string fileName)
     {
         string stem = Path.GetFileNameWithoutExtension(fileName);
         string extension = Path.GetExtension(fileName);
@@ -170,7 +177,8 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
                 return candidate;
         }
 
-        string timestamped = Path.Combine(directory, $"{stem}_{DateTime.UtcNow:yyyyMMdd_HHmmss}{extension}");
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+        string timestamped = Path.Combine(directory, $"{stem}_{now:yyyyMMdd_HHmmss}{extension}");
         return timestamped;
     }
 
@@ -180,10 +188,10 @@ public partial class FileStorageService(IOptions<StorageSettings> options, ILogg
     /// </summary>
     /// <param name="procurementNumber">Номер закупки.</param>
     /// <returns>Год в виде строки из четырёх цифр.</returns>
-    private static string ResolveYear(string procurementNumber)
+    private string ResolveYear(string procurementNumber)
     {
         Match match = YearRegex().Match(procurementNumber);
-        return match.Success ? match.Value : DateTime.UtcNow.Year.ToString();
+        return match.Success ? match.Value : timeProvider.GetUtcNow().UtcDateTime.Year.ToString();
     }
 
     /// <summary>

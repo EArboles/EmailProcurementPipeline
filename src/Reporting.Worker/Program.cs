@@ -38,6 +38,10 @@ builder.Services.AddDbContext<ProcurementDbContext>(options =>
 // Настройки Reporting.Worker: корневой путь хранилища и интервал опроса закупок планировщиком.
 builder.Services.Configure<ReportingSettings>(builder.Configuration.GetSection("Reporting"));
 
+// Поставщик текущего времени: используется планировщиком отчётов и сервисом дайджеста.
+// В тестах подменяется FakeTimeProvider (Microsoft.Extensions.TimeProvider.Testing).
+builder.Services.AddSingleton(TimeProvider.System);
+
 // Сервис ежедневного дайджеста (ТЗ §3.3.2): вызывается из DigestJob и из консьюмера команды API.
 builder.Services.AddScoped<IDigestService, DigestService>();
 

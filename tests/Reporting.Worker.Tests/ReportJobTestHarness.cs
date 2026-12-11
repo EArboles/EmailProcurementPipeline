@@ -31,10 +31,18 @@ internal static class ReportJobTestHarness
     /// </summary>
     /// <param name="scopeFactory">Фабрика областей видимости DI (контекст БД создаётся внутри задачи).</param>
     /// <param name="rootPath">Корневой путь файлового хранилища, куда сохраняются отчёты.</param>
+    /// <param name="timeProvider">
+    /// Поставщик времени; по умолчанию — <see cref="TimeProvider.System"/>.
+    /// В тестах передаётся <c>FakeTimeProvider</c>, чтобы сдвигать время вперёд.
+    /// </param>
     /// <returns>Экземпляр <see cref="ProcurementReportJob"/>.</returns>
-    public static ProcurementReportJob CreateJob(IServiceScopeFactory scopeFactory, string rootPath) =>
+    public static ProcurementReportJob CreateJob(
+        IServiceScopeFactory scopeFactory,
+        string rootPath,
+        TimeProvider? timeProvider = null) =>
         new(
             scopeFactory,
             Options.Create(new ReportingSettings { RootPath = rootPath }),
+            timeProvider ?? TimeProvider.System,
             NullLogger<ProcurementReportJob>.Instance);
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Storage.Worker.Configuration;
 using Storage.Worker.Services;
 
@@ -35,7 +36,7 @@ public sealed class FileStorageServiceTests : IDisposable
         IOptions<StorageSettings> options = Options.Create(new StorageSettings { RootPath = _rootPath });
 
         // Настоящий логгер в юнит-тестах не нужен — используем NullLogger.
-        _service = new FileStorageService(options, NullLogger<FileStorageService>.Instance);
+        _service = new FileStorageService(options, NullLogger<FileStorageService>.Instance, TimeProvider.System);
     }
 
     /// <summary>
@@ -338,5 +339,33 @@ public sealed class FileStorageServiceTests : IDisposable
         Assert.Single(Directory.GetFiles(directory));
         Assert.Equal(content, await File.ReadAllTextAsync(firstPath));
     }
+
+    /// <summary>
+    /// Если в номере закупки нет года (19xx/20xx), год в пути берётся из поставщика времени:
+    /// при виртуальном 2031 годе файл сохраняется в каталог <c>2031</c>.
+    /// </summary>
+    [Fact]
+    public async Task SaveAttachmentAsync_NumberWithoutYear_UsesYearFromTimeProvider()
+    {
+        // Arrange: виртуальное время — 2031 год, номер закупки без года.
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2031, 2, 3, 10, 0, 0, TimeSpan.Zero));
+        IOptions<StorageSettings> options = Options.Create(new StorageSettings { RootPath = _rootPath });
+        FileStorageService service = new(options, NullLogger<FileStorageService>.Instance, timeProvider);
+
+        const string procurementNumber = "Без-года";
+        const string contractorName = "ООО Ромашка";
+        const string fileName = "proposal.pdf";
+        string expectedPath = Path.Combine(_rootPath, "2031", procurementNumber, contractorName, fileName);
+
+        // Act
+        await using MemoryStream stream = CreateStream();
+        string actualPath = await service.SaveAttachmentAsync(
+            procurementNumber, contractorName, isRebooking: false, stream, fileName);
+
+        // Assert
+        Assert.Equal(expectedPath, actualPath);
+        Assert.True(File.Exists(actualPath), "Файл должен быть сохранён в каталог виртуального года.");
+    }
+
 
 }

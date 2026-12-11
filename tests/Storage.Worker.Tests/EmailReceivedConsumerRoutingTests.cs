@@ -3,6 +3,7 @@ using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Procurement.Data;
 using Procurement.Data.Entities;
@@ -94,6 +95,16 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
     private readonly Mock<ILogger<EmailReceivedConsumer>> _loggerMock = new();
 
     /// <summary>
+    /// Виртуальное время теста: передаётся в консьюмер вместо системных часов.
+    /// </summary>
+    private readonly FakeTimeProvider _timeProvider = new();
+
+    /// <summary>
+    /// Текущее время UTC по виртуальным часам теста.
+    /// </summary>
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    /// <summary>
     /// Создаёт изолированный InMemory-контекст БД и настраивает моки по умолчанию:
     /// парсер PDF успешно извлекает данные, хранилище возвращает путь, публикация успешна.
     /// </summary>
@@ -155,7 +166,12 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             Options.Create(new MailSettings
             {
                 HomeDomain = HomeDomain,
-                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"]
+                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"],
+                ProcessedHomeDomainFolder = "Обработано (Домашний домен)",
+                ProcessedContractorsFolder = "Обработано (Контрагенты)",
+                OtherFolder = "Прочее",
+                ErrorsHomeDomainFolder = "Ошибки (Домашний домен)",
+                ErrorsContractorsFolder = "Ошибки (Контрагенты)"
             }),
             Options.Create(new ProcurementSettings
             {
@@ -165,7 +181,8 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             }),
             _publishEndpointMock.Object,
             Options.Create(new RoutingSettings { Instructions = [.. instructions] }),
-            _mailRouterMock.Object);
+            _mailRouterMock.Object,
+            _timeProvider);
 
     /// <summary>
     /// Создаёт мок <see cref="ConsumeContext{T}"/> для переданного сообщения.
@@ -478,7 +495,7 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             MessageId = messageId,
             FromAddress = HomeSenderAddress,
             Subject = $"Объявление закупки {ProcurementNumber} {ArchiveLiteral}",
-            ReceivedAt = DateTime.UtcNow.AddMinutes(-5),
+            ReceivedAt = UtcNow.AddMinutes(-5),
             Status = EmailStatus.Ignored,
             Classification = EmailClassification.Instruction
         });

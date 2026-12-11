@@ -27,7 +27,9 @@ namespace Storage.Worker.Consumers;
 /// <param name="dbContext">Контекст базы данных.</param>
 /// <param name="fileStorageService">Сервис сохранения вложений в файловое хранилище.</param>
 /// <param name="pdfParser">Сервис извлечения данных о закупке из PDF-документации.</param>
-/// <param name="mailOptions">Настройки почты (домен домашней почты).</param>
+/// <param name="mailOptions">
+/// Настройки почты: домен домашней почты и имена целевых папок для перемещения оригиналов (ТЗ §3.2.1, §3.3.4).
+/// </param>
 /// <param name="procurementOptions">
 /// Настройки обработки закупок: регулярное выражение номера и ключевое слово переторжки (ТЗ §6, §7.2).
 /// </param>
@@ -37,6 +39,10 @@ namespace Storage.Worker.Consumers;
 /// Если письмо совпадает с инструкцией, оно игнорируется и перемещается в указанную папку.
 /// </param>
 /// <param name="mailRouter">Маршрутизатор писем (<see cref="IMailRouter"/>), перемещающий письма в папки.</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c> для симуляции обработки в течение нескольких дней.
+/// </param>
 public class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     ProcurementDbContext dbContext,
@@ -46,7 +52,8 @@ public class EmailReceivedConsumer(
     IOptions<ProcurementSettings> procurementOptions,
     IPublishEndpoint publishEndpoint,
     IOptions<RoutingSettings> routingOptions,
-    IMailRouter mailRouter) : IConsumer<EmailReceived>
+    IMailRouter mailRouter,
+    TimeProvider timeProvider) : IConsumer<EmailReceived>
 {
     /// <summary>
     /// Шаблон регулярного выражения по умолчанию для извлечения номера закупки (ТЗ §6),
@@ -323,19 +330,27 @@ public class EmailReceivedConsumer(
         //    Например, ["Subject", "Pdf"] — номер из темы важнее номера из документации, ["Pdf", "Subject"] — наоборот.
         string? effectiveNumber = ResolveProcurementNumber(subjectNumber, procurementData?.Number);
 
-        // 4. Если номера нет ни в одном включённом источнике — это ошибка, сохраняем письмо как Failed/Error.
+        // 4. Если номера нет ни в одном включённом источнике — это не ошибка, а письмо «Прочее»:
+        //    например, ответ сотрудника по почте без номера закупки. Письмо сохраняется со статусом
+        //    Processed и классификацией Other, оригинал перемещается в папку «Прочее» (ТЗ §3.2.4, §7.3).
         //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
         if (string.IsNullOrWhiteSpace(effectiveNumber))
         {
-            dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
+            dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Other));
             await dbContext.SaveChangesAsync(context.CancellationToken);
 
-            logger.LogWarning(
-                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
+            // Оригинал перемещается в папку «Прочее» из конфигурации (Mail:OtherFolder).
+            string otherFolder = mailOptions.Value.OtherFolder;
+            await mailRouter.MoveToFolderAsync(message.MessageId, otherFolder, context.CancellationToken);
+
+            logger.LogInformation(
+                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status} и классификацией {Classification}, перемещено в папку {FolderName}.",
                 message.MessageId,
                 string.Join(", ", GetNumberSources()),
                 parseErrorMessage ?? "нет PDF",
-                EmailStatus.Failed);
+                EmailStatus.Processed,
+                EmailClassification.Other,
+                otherFolder);
 
             return;
         }
@@ -392,9 +407,13 @@ public class EmailReceivedConsumer(
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // 9. Оригинал обработанного объявления перемещается в папку «Обработано (Домашний домен)» (ТЗ §3.3.4).
+        string processedFolder = mailOptions.Value.ProcessedHomeDomainFolder;
+        await mailRouter.MoveToFolderAsync(message.MessageId, processedFolder, context.CancellationToken);
+
         logger.LogInformation(
-            "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status}.",
-            message.MessageId, emailEntity.Status);
+            "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status} и перемещено в папку {FolderName}.",
+            message.MessageId, emailEntity.Status, processedFolder);
     }
 
     /// <summary>
@@ -496,7 +515,7 @@ public class EmailReceivedConsumer(
         }
 
         // Проверка 2 (дедлайн): заявки после срока подачи не принимаются (ТЗ §3.2.2).
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
 
         if (procurement.Deadline.HasValue && procurement.Deadline.Value < today)
         {
@@ -512,9 +531,11 @@ public class EmailReceivedConsumer(
         string contractorName = ExtractDomain(message.From);
 
         List<AttachmentEntity> attachments = [];
-        if (message.Attachments.Count == 0)
+        // Письмо без вложений — не ошибка (ТЗ §7.3): на диск ничего не сохраняется,
+        // а классификация будет «Прочее» вместо «Отклик» (см. ниже).
+        bool hasAttachments = message.Attachments.Count > 0;
+        if (!hasAttachments)
         {
-            // Письмо без вложений — не ошибка и на диск не сохраняется (ТЗ §7.3).
             logger.LogInformation(
                 "Отклик {MessageId} не содержит вложений. Сохранение файлов пропущено.", message.MessageId);
         }
@@ -543,14 +564,28 @@ public class EmailReceivedConsumer(
             }
         }
 
-        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Proposal);
+        // Классификация и целевая папка зависят от наличия вложений (ТЗ §3.3.4, §7.3):
+        // отклик с вложениями — Proposal → «Обработано (Контрагенты)»,
+        // письмо без вложений — Other → «Прочее» (статус в обоих случаях Processed, это не ошибка).
+        EmailClassification classification = hasAttachments
+            ? EmailClassification.Proposal
+            : EmailClassification.Other;
+
+        string targetFolder = hasAttachments
+            ? mailOptions.Value.ProcessedContractorsFolder
+            : mailOptions.Value.OtherFolder;
+
+        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, classification);
         dbContext.Emails.Add(emailEntity);
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // Оригинал перемещается в целевую папку (ТЗ §3.3.4).
+        await mailRouter.MoveToFolderAsync(message.MessageId, targetFolder, context.CancellationToken);
+
         logger.LogInformation(
-            "Письмо-отклик {MessageId} сохранено в базу данных со статусом {Status}.",
-            message.MessageId, emailEntity.Status);
+            "Письмо-отклик {MessageId} сохранено в базу данных со статусом {Status} и классификацией {Classification}. Перемещено в папку {FolderName}.",
+            message.MessageId, emailEntity.Status, classification, targetFolder);
     }
 
     /// <summary>
@@ -570,6 +605,10 @@ public class EmailReceivedConsumer(
         dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // Оригинал перемещается в папку ошибок, которая выбирается по домену отправителя (ТЗ §3.3.4).
+        string errorsFolder = GetErrorsFolder(message);
+        await mailRouter.MoveToFolderAsync(message.MessageId, errorsFolder, context.CancellationToken);
+
         await publishEndpoint.Publish(
             new AutoReplyRequired
             {
@@ -580,9 +619,21 @@ public class EmailReceivedConsumer(
             context.CancellationToken);
 
         logger.LogInformation(
-            "Письмо {MessageId} сохранено со статусом {Status}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
-            message.MessageId, EmailStatus.Failed, nameof(AutoReplyRequired), reason, message.From);
+            "Письмо {MessageId} сохранено со статусом {Status} и перемещено в папку {FolderName}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
+            message.MessageId, EmailStatus.Failed, errorsFolder, nameof(AutoReplyRequired), reason, message.From);
     }
+
+    /// <summary>
+    /// Определяет папку ошибок по домену отправителя (ТЗ §3.3.4):
+    /// письма с домашнего домена попадают в <c>Ошибки (Домашний домен)</c>,
+    /// письма остальных отправителей — в <c>Ошибки (Контрагенты)</c>.
+    /// </summary>
+    /// <param name="message">Событие с данными письма.</param>
+    /// <returns>Имя целевой папки для письма с ошибкой.</returns>
+    private string GetErrorsFolder(EmailReceived message) =>
+        IsHomeDomain(ExtractDomain(message.From))
+            ? mailOptions.Value.ErrorsHomeDomainFolder
+            : mailOptions.Value.ErrorsContractorsFolder;
 
     /// <summary>
     /// Сохраняет данные закупки в таблицу <c>procurements</c> либо обновляет существующую запись.
@@ -594,7 +645,7 @@ public class EmailReceivedConsumer(
     /// <returns>Сущность добавленной либо обновлённой закупки.</returns>
     private async Task<ProcurementEntity> UpsertProcurementAsync(ProcurementData data, CancellationToken cancellationToken)
     {
-        DateTime now = DateTime.UtcNow;
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
         string type = data.Type.ToString();
 
         ProcurementEntity? existing = await dbContext.Procurements
@@ -651,7 +702,7 @@ public class EmailReceivedConsumer(
     /// <param name="status">Статус обработки письма.</param>
     /// <param name="classification">Классификация письма.</param>
     /// <returns>Готовая к сохранению сущность письма.</returns>
-    private static EmailEntity CreateEmailEntity(
+    private EmailEntity CreateEmailEntity(
         EmailReceived message,
         EmailStatus status,
         EmailClassification classification) => new()
@@ -662,7 +713,7 @@ public class EmailReceivedConsumer(
             ReceivedAt = message.ReceivedAt,
             Status = status,
             Classification = classification,
-            ProcessedAt = DateTime.UtcNow
+            ProcessedAt = timeProvider.GetUtcNow().UtcDateTime
         };
 
     /// <summary>
@@ -712,7 +763,7 @@ public class EmailReceivedConsumer(
             Contractor = string.IsNullOrWhiteSpace(contractorName) ? null : contractorName,
             FileName = attachment.Name,
             StoragePath = savedPath,
-            SavedAt = DateTime.UtcNow
+            SavedAt = timeProvider.GetUtcNow().UtcDateTime
         };
     }
 
