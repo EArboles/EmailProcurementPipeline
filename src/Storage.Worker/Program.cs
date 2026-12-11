@@ -1,5 +1,6 @@
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
@@ -38,8 +39,29 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.Configure<StorageSettings>(builder.Configuration.GetSection("Storage"));
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 
-// Настройки почты: домен домашней почты используется для классификации писем (ТЗ §3.2.1, §3.2.2).
-builder.Services.Configure<MailSettings>(builder.Configuration.GetSection("Mail"));
+// Настройки почты: домен домашней почты используется для классификации писем (ТЗ §3.2.1, §3.2.2),
+// а имена целевых папок — для маршрутизации оригиналов (ТЗ §3.3.4).
+// Имена папок задаются только в конфигурации: отсутствие любого из них — ошибка конфигурации,
+// поэтому валидация выполняется при старте приложения (ValidateOnStart) с понятным сообщением.
+builder.Services
+    .AddOptions<MailSettings>()
+    .Bind(builder.Configuration.GetSection("Mail"))
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.ProcessedHomeDomainFolder),
+        "Не задано имя папки 'Mail:ProcessedHomeDomainFolder' в конфигурации.")
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.ProcessedContractorsFolder),
+        "Не задано имя папки 'Mail:ProcessedContractorsFolder' в конфигурации.")
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.OtherFolder),
+        "Не задано имя папки 'Mail:OtherFolder' в конфигурации.")
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.ErrorsHomeDomainFolder),
+        "Не задано имя папки 'Mail:ErrorsHomeDomainFolder' в конфигурации.")
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.ErrorsContractorsFolder),
+        "Не задано имя папки 'Mail:ErrorsContractorsFolder' в конфигурации.")
+    .ValidateOnStart();
 
 // Настройки и сервис парсинга PDF-документации (ТЗ §3.2.1, §6).
 builder.Services.Configure<PdfParsingSettings>(builder.Configuration.GetSection("PdfParsing"));

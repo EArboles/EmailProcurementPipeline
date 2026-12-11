@@ -166,7 +166,12 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             Options.Create(new MailSettings
             {
                 HomeDomain = HomeDomain,
-                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"]
+                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"],
+                ProcessedHomeDomainFolder = "Обработано (Домашний домен)",
+                ProcessedContractorsFolder = "Обработано (Контрагенты)",
+                OtherFolder = "Прочее",
+                ErrorsHomeDomainFolder = "Ошибки (Домашний домен)",
+                ErrorsContractorsFolder = "Ошибки (Контрагенты)"
             }),
             Options.Create(new ProcurementSettings
             {

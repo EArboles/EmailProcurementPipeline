@@ -19,4 +19,40 @@ public class MailSettings
     /// Используется для защиты от петли автоответов (ТЗ §3.1.3).
     /// </summary>
     public List<string> AutoReplyHeaderNames { get; set; } = [];
+
+    /// <summary>
+    /// Имя папки для успешно обработанных писем с домашнего домена (ТЗ §3.3.4).
+    /// Задаётся только в конфигурации (<c>Mail:ProcessedHomeDomainFolder</c>);
+    /// отсутствие значения считается ошибкой конфигурации.
+    /// </summary>
+    public required string ProcessedHomeDomainFolder { get; set; }
+
+    /// <summary>
+    /// Имя папки для успешно обработанных писем контрагентов (ТЗ §3.3.4).
+    /// Задаётся только в конфигурации (<c>Mail:ProcessedContractorsFolder</c>);
+    /// отсутствие значения считается ошибкой конфигурации.
+    /// </summary>
+    public required string ProcessedContractorsFolder { get; set; }
+
+    /// <summary>
+    /// Имя папки для писем, не отнесённых к объявлению или отклику — например, писем без вложений
+    /// либо объявлений без номера закупки (ТЗ §3.2.4, §7.3).
+    /// Задаётся только в конфигурации (<c>Mail:OtherFolder</c>);
+    /// отсутствие значения считается ошибкой конфигурации.
+    /// </summary>
+    public required string OtherFolder { get; set; }
+
+    /// <summary>
+    /// Имя папки для ошибочных писем с домашнего домена (ТЗ §3.3.4).
+    /// Задаётся только в конфигурации (<c>Mail:ErrorsHomeDomainFolder</c>);
+    /// отсутствие значения считается ошибкой конфигурации.
+    /// </summary>
+    public required string ErrorsHomeDomainFolder { get; set; }
+
+    /// <summary>
+    /// Имя папки для ошибочных писем контрагентов (ТЗ §3.3.4).
+    /// Задаётся только в конфигурации (<c>Mail:ErrorsContractorsFolder</c>);
+    /// отсутствие значения считается ошибкой конфигурации.
+    /// </summary>
+    public required string ErrorsContractorsFolder { get; set; }
 }

@@ -27,7 +27,9 @@ namespace Storage.Worker.Consumers;
 /// <param name="dbContext">Контекст базы данных.</param>
 /// <param name="fileStorageService">Сервис сохранения вложений в файловое хранилище.</param>
 /// <param name="pdfParser">Сервис извлечения данных о закупке из PDF-документации.</param>
-/// <param name="mailOptions">Настройки почты (домен домашней почты).</param>
+/// <param name="mailOptions">
+/// Настройки почты: домен домашней почты и имена целевых папок для перемещения оригиналов (ТЗ §3.2.1, §3.3.4).
+/// </param>
 /// <param name="procurementOptions">
 /// Настройки обработки закупок: регулярное выражение номера и ключевое слово переторжки (ТЗ §6, §7.2).
 /// </param>
@@ -104,32 +106,6 @@ public class EmailReceivedConsumer(
     /// Расширение PDF-документа.
     /// </summary>
     private const string PdfExtension = ".pdf";
-
-    /// <summary>
-    /// Целевая папка успешно обработанных писем с домашнего домена (ТЗ §3.3.4).
-    /// </summary>
-    private const string ProcessedHomeDomainFolder = "Обработано (Домашний домен)";
-
-    /// <summary>
-    /// Целевая папка успешно обработанных писем контрагентов (ТЗ §3.3.4).
-    /// </summary>
-    private const string ProcessedContractorsFolder = "Обработано (Контрагенты)";
-
-    /// <summary>
-    /// Целевая папка писем, не отнесённых к объявлению или отклику — например, писем без вложений
-    /// (ТЗ §3.2.4, §7.3).
-    /// </summary>
-    private const string OtherFolder = "Прочее";
-
-    /// <summary>
-    /// Целевая папка ошибочных писем с домашнего домена (ТЗ §3.3.4).
-    /// </summary>
-    private const string ErrorsHomeDomainFolder = "Ошибки (Домашний домен)";
-
-    /// <summary>
-    /// Целевая папка ошибочных писем контрагентов (ТЗ §3.3.4).
-    /// </summary>
-    private const string ErrorsContractorsFolder = "Ошибки (Контрагенты)";
 
     /// <summary>
     /// Причина автоответа: закупка с указанным номером не найдена в БД (ТЗ §3.2.2).
@@ -354,24 +330,27 @@ public class EmailReceivedConsumer(
         //    Например, ["Subject", "Pdf"] — номер из темы важнее номера из документации, ["Pdf", "Subject"] — наоборот.
         string? effectiveNumber = ResolveProcurementNumber(subjectNumber, procurementData?.Number);
 
-        // 4. Если номера нет ни в одном включённом источнике — это ошибка, сохраняем письмо как Failed/Error.
+        // 4. Если номера нет ни в одном включённом источнике — это не ошибка, а письмо «Прочее»:
+        //    например, ответ сотрудника по почте без номера закупки. Письмо сохраняется со статусом
+        //    Processed и классификацией Other, оригинал перемещается в папку «Прочее» (ТЗ §3.2.4, §7.3).
         //    Вложения без номера закупки на диск НЕ сохраняются (иначе они попали бы в папку «Без-номера»).
         if (string.IsNullOrWhiteSpace(effectiveNumber))
         {
-            dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
+            dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Other));
             await dbContext.SaveChangesAsync(context.CancellationToken);
 
-            // Оригинал перемещается в папку ошибок по домену отправителя (ТЗ §3.3.4).
-            string errorsFolder = GetErrorsFolder(message);
-            await mailRouter.MoveToFolderAsync(message.MessageId, errorsFolder, context.CancellationToken);
+            // Оригинал перемещается в папку «Прочее» из конфигурации (Mail:OtherFolder).
+            string otherFolder = mailOptions.Value.OtherFolder;
+            await mailRouter.MoveToFolderAsync(message.MessageId, otherFolder, context.CancellationToken);
 
-            logger.LogWarning(
-                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status} и перемещено в папку {FolderName}.",
+            logger.LogInformation(
+                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status} и классификацией {Classification}, перемещено в папку {FolderName}.",
                 message.MessageId,
                 string.Join(", ", GetNumberSources()),
                 parseErrorMessage ?? "нет PDF",
-                EmailStatus.Failed,
-                errorsFolder);
+                EmailStatus.Processed,
+                EmailClassification.Other,
+                otherFolder);
 
             return;
         }
@@ -429,11 +408,12 @@ public class EmailReceivedConsumer(
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
         // 9. Оригинал обработанного объявления перемещается в папку «Обработано (Домашний домен)» (ТЗ §3.3.4).
-        await mailRouter.MoveToFolderAsync(message.MessageId, ProcessedHomeDomainFolder, context.CancellationToken);
+        string processedFolder = mailOptions.Value.ProcessedHomeDomainFolder;
+        await mailRouter.MoveToFolderAsync(message.MessageId, processedFolder, context.CancellationToken);
 
         logger.LogInformation(
             "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status} и перемещено в папку {FolderName}.",
-            message.MessageId, emailEntity.Status, ProcessedHomeDomainFolder);
+            message.MessageId, emailEntity.Status, processedFolder);
     }
 
     /// <summary>
@@ -591,7 +571,9 @@ public class EmailReceivedConsumer(
             ? EmailClassification.Proposal
             : EmailClassification.Other;
 
-        string targetFolder = hasAttachments ? ProcessedContractorsFolder : OtherFolder;
+        string targetFolder = hasAttachments
+            ? mailOptions.Value.ProcessedContractorsFolder
+            : mailOptions.Value.OtherFolder;
 
         EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, classification);
         dbContext.Emails.Add(emailEntity);
@@ -649,7 +631,9 @@ public class EmailReceivedConsumer(
     /// <param name="message">Событие с данными письма.</param>
     /// <returns>Имя целевой папки для письма с ошибкой.</returns>
     private string GetErrorsFolder(EmailReceived message) =>
-        IsHomeDomain(ExtractDomain(message.From)) ? ErrorsHomeDomainFolder : ErrorsContractorsFolder;
+        IsHomeDomain(ExtractDomain(message.From))
+            ? mailOptions.Value.ErrorsHomeDomainFolder
+            : mailOptions.Value.ErrorsContractorsFolder;
 
     /// <summary>
     /// Сохраняет данные закупки в таблицу <c>procurements</c> либо обновляет существующую запись.

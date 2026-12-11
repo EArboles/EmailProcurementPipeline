@@ -84,6 +84,21 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     private static readonly DateTimeOffset TestNow = new(2026, 5, 10, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>
+    /// Настройки почты, передаваемые консьюмеру. Имена целевых папок в проверках берутся
+    /// из этого же экземпляра, чтобы тесты не дублировали литералы и зависели от конфигурации.
+    /// </summary>
+    private static readonly MailSettings TestMailSettings = new()
+    {
+        HomeDomain = HomeDomain,
+        AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"],
+        ProcessedHomeDomainFolder = "Обработано (Домашний домен)",
+        ProcessedContractorsFolder = "Обработано (Контрагенты)",
+        OtherFolder = "Прочее",
+        ErrorsHomeDomainFolder = "Ошибки (Домашний домен)",
+        ErrorsContractorsFolder = "Ошибки (Контрагенты)"
+    };
+
+    /// <summary>
     /// Виртуальное время теста, передаваемое в консьюмер.
     /// </summary>
     private readonly FakeTimeProvider _timeProvider = new(TestNow);
@@ -192,11 +207,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             _dbContext,
             _fileStorageMock.Object,
             _pdfParserMock.Object,
-            Options.Create(new MailSettings
-            {
-                HomeDomain = HomeDomain,
-                AutoReplyHeaderNames = ["Auto-Submitted", "X-Autoreply", "X-Auto-Response-Suppress"]
-            }),
+            Options.Create(TestMailSettings),
             Options.Create(new ProcurementSettings
             {
                 NumberRegex = @"\b[А-ЯA-Z]{2,4}-\d{4}-\d{3,6}\b",
@@ -468,7 +479,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         await consumer.Consume(CreateConsumeContext(message).Object);
 
         // Assert: письмо перемещено в папку обработанных писем домашнего домена.
-        VerifyMovedToFolder(messageId, "Обработано (Домашний домен)");
+        VerifyMovedToFolder(messageId, TestMailSettings.ProcessedHomeDomainFolder);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(EmailStatus.Processed, entity.Status);
@@ -535,12 +546,13 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
-    /// Номер закупки не найден ни в PDF, ни в теме письма: письмо сохраняется со статусом <c>Error</c>,
-    /// вложения не сохраняются (в папку «Без-номера» файлы не попадают), автоответ не публикуется,
-    /// оригинал перемещается в папку «Ошибки (Домашний домен)» по домену отправителя (ТЗ §3.3.4).
+    /// Номер закупки не найден ни в PDF, ни в теме письма: это не ошибка (например, ответ сотрудника),
+    /// письмо сохраняется со статусом <c>Processed</c> и классификацией <c>Other</c>,
+    /// вложения не сохраняются, автоответ не публикуется, оригинал перемещается
+    /// в папку «Прочее» из конфигурации (ТЗ §3.2.4, §7.3, §3.3.4).
     /// </summary>
     [Fact]
-    public async Task Consume_AnnouncementWithoutNumberInSubjectAndPdf_StoresErrorAndSkipsFiles()
+    public async Task Consume_AnnouncementWithoutProcurementNumber_ClassifiedAsOtherAndMovedToOtherFolder()
     {
         // Arrange
         SetupParserResult(ParseStatus.NoDataFound);
@@ -553,18 +565,18 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         // Act
         await consumer.Consume(CreateConsumeContext(message).Object);
 
-        // Assert
+        // Assert: вложения на диск не сохраняются (в папку «Без-номера» файлы не попадают).
         VerifyAttachmentNeverSaved();
         VerifyAutoReplyNeverPublished();
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(EmailStatus.Failed, entity.Status);
-        Assert.Equal(EmailClassification.Error, entity.Classification);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Other, entity.Classification);
         Assert.Equal(0, await _dbContext.Attachments.CountAsync());
 
-        // Assert: оригинал перемещён в папку ошибок домашнего домена.
-        VerifyMovedToFolder(messageId, "Ошибки (Домашний домен)");
+        // Assert: оригинал перемещён в папку «Прочее», имя которой задано в MailSettings.
+        VerifyMovedToFolder(messageId, TestMailSettings.OtherFolder);
     }
 
     /// <summary>
@@ -736,11 +748,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
     /// <summary>
     /// Источники номера <c>["Pdf"]</c> (тема исключена), а в PDF данных нет:
-    /// номер не найден ни в одном включённом источнике — письмо сохраняется как <c>Error</c>,
-    /// вложения не сохраняются (ТЗ §6).
+    /// номер не найден ни в одном включённом источнике — это не ошибка, письмо сохраняется
+    /// как <c>Processed</c>/<c>Other</c>, вложения не сохраняются, оригинал уходит в «Прочее» (ТЗ §6, §7.3).
     /// </summary>
     [Fact]
-    public async Task Consume_NumberSourcesPdfOnlyWithoutPdfData_StoresErrorAndSkipsFiles()
+    public async Task Consume_NumberSourcesPdfOnlyWithoutPdfData_ClassifiedAsOtherAndSkipsFiles()
     {
         // Arrange
         SetupParserResult(ParseStatus.NoDataFound);
@@ -762,9 +774,11 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(0, await _dbContext.Procurements.CountAsync());
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
-        Assert.Equal(EmailStatus.Failed, entity.Status);
-        Assert.Equal(EmailClassification.Error, entity.Classification);
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Other, entity.Classification);
         Assert.Equal(0, await _dbContext.Attachments.CountAsync());
+
+        VerifyMovedToFolder(messageId, TestMailSettings.OtherFolder);
     }
 
     /// <summary>
@@ -892,7 +906,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(EmailStatus.Failed, entity.Status);
 
         // Assert: оригинал перемещён в папку ошибок контрагентов.
-        VerifyMovedToFolder(messageId, "Ошибки (Контрагенты)");
+        VerifyMovedToFolder(messageId, TestMailSettings.ErrorsContractorsFolder);
 
         // Assert: опубликовано событие автоответа с корректными полями.
         VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
@@ -1076,7 +1090,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         await consumer.Consume(CreateConsumeContext(message).Object);
 
         // Assert: письмо перемещено в папку обработанных писем контрагентов.
-        VerifyMovedToFolder(messageId, "Обработано (Контрагенты)");
+        VerifyMovedToFolder(messageId, TestMailSettings.ProcessedContractorsFolder);
 
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(EmailStatus.Processed, entity.Status);
@@ -1147,7 +1161,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(EmailStatus.Processed, entity.Status);
         Assert.Equal(EmailClassification.Other, entity.Classification);
 
-        VerifyMovedToFolder(messageId, "Прочее");
+        VerifyMovedToFolder(messageId, TestMailSettings.OtherFolder);
     }
 
     /// <summary>
