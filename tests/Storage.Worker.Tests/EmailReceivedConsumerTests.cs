@@ -3,6 +3,7 @@ using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Procurement.Data;
 using Procurement.Data.Entities;
@@ -75,6 +76,22 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// Путь, который возвращает мок файлового хранилища при сохранении вложения.
     /// </summary>
     private const string SavedPath = "2024/ЗК-2024-00123/romashka.ru/proposal.pdf";
+
+    /// <summary>
+    /// Фиксированное «текущее» время теста (UTC): позволяет проверять метки времени
+    /// и сдвигать время вперёд через <see cref="FakeTimeProvider"/>.
+    /// </summary>
+    private static readonly DateTimeOffset TestNow = new(2026, 5, 10, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// Виртуальное время теста, передаваемое в консьюмер.
+    /// </summary>
+    private readonly FakeTimeProvider _timeProvider = new(TestNow);
+
+    /// <summary>
+    /// Текущее время UTC по виртуальным часам теста.
+    /// </summary>
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
     /// <summary>
     /// Контекст БД EF Core InMemory, уникальная база для каждого экземпляра теста.
@@ -209,7 +226,8 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                     }
                 ]
             }),
-            _mailRouterMock.Object);
+            _mailRouterMock.Object,
+            _timeProvider);
 
     /// <summary>
     /// Создаёт мок <see cref="ConsumeContext{T}"/> для переданного сообщения.
@@ -300,8 +318,8 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Responsible = Responsible,
             Deadline = deadline,
             State = "Open",
-            CreatedAt = DateTime.UtcNow.AddDays(-1),
-            UpdatedAt = DateTime.UtcNow.AddDays(-1)
+            CreatedAt = UtcNow.AddDays(-1),
+            UpdatedAt = UtcNow.AddDays(-1)
         });
 
         await _dbContext.SaveChangesAsync();
@@ -779,7 +797,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             MessageId = messageId,
             FromAddress = HomeSenderAddress,
             Subject = $"Объявление закупки {ProcurementNumber}",
-            ReceivedAt = DateTime.UtcNow.AddMinutes(-5),
+            ReceivedAt = UtcNow.AddMinutes(-5),
             Status = existingStatus
         });
         await _dbContext.SaveChangesAsync();
@@ -866,7 +884,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public async Task Consume_ProposalAfterDeadline_StoresErrorAndPublishesAutoReply()
     {
         // Arrange: срок подачи заявок — вчера.
-        DateOnly expiredDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1));
+        DateOnly expiredDeadline = DateOnly.FromDateTime(UtcNow.AddDays(-1));
         await SeedProcurementAsync(ProcurementNumber, expiredDeadline);
 
         Guid messageId = Guid.NewGuid();
@@ -890,6 +908,53 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
+    /// Симуляция нескольких дней через <see cref="FakeTimeProvider"/>: пока срок не истёк,
+    /// отклик принимается (<c>Processed</c>, метки времени — по виртуальным часам);
+    /// после сдвига времени за дедлайн новый отклик отклоняется с автоответом «Срок истек».
+    /// </summary>
+    [Fact]
+    public async Task Consume_FakeTimeProviderAdvancedPastDeadline_RejectsProposal()
+    {
+        // Arrange: срок подачи заявок — завтра по «виртуальным» часам.
+        DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(1));
+        await SeedProcurementAsync(ProcurementNumber, activeDeadline);
+
+        Guid firstMessageId = Guid.NewGuid();
+        EmailReceived firstProposal = CreateProposal(
+            firstMessageId,
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment("proposal.pdf", "Коммерческое предложение"));
+
+        // Act 1: отклик до дедлайна.
+        await CreateConsumer().Consume(CreateConsumeContext(firstProposal).Object);
+
+        // Assert 1: письмо обработано, метки времени равны виртуальному «сейчас».
+        EmailEntity firstEntity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, firstEntity.Status);
+        Assert.Equal(UtcNow, firstEntity.ProcessedAt);
+
+        AttachmentEntity savedAttachment = await _dbContext.Attachments.SingleAsync();
+        Assert.Equal(UtcNow, savedAttachment.SavedAt);
+
+        // Act 2: сдвигаем время на три дня вперёд — дедлайн становится просроченным.
+        _timeProvider.Advance(TimeSpan.FromDays(3));
+
+        Guid secondMessageId = Guid.NewGuid();
+        EmailReceived secondProposal = CreateProposal(
+            secondMessageId,
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment("proposal.pdf", "Коммерческое предложение"));
+
+        await CreateConsumer().Consume(CreateConsumeContext(secondProposal).Object);
+
+        // Assert 2: отклик отклонён, файлы не сохранялись, опубликован автоответ «Срок истек».
+        EmailEntity secondEntity = await _dbContext.Emails.SingleAsync(entity => entity.MessageId == secondMessageId);
+        Assert.Equal(EmailStatus.Failed, secondEntity.Status);
+
+        VerifyAutoReplyPublished(secondMessageId, ContractorAddress, ReasonDeadlineExpired);
+    }
+
+    /// <summary>
     /// Сценарий 4 (успешный отклик): закупка существует и срок подачи заявок не истёк.
     /// Вложения сохраняются в папку контрагента, письмо получает статус <c>Processed</c>,
     /// автоответ не публикуется (ТЗ §3.2.2).
@@ -898,7 +963,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public async Task Consume_ProposalBeforeDeadline_SavesContractorAttachmentAndStoresProcessedRecord()
     {
         // Arrange: срок подачи заявок — через неделю.
-        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(7));
         await SeedProcurementAsync(ProcurementNumber, activeDeadline);
 
         Guid messageId = Guid.NewGuid();
@@ -948,7 +1013,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public async Task Consume_ProposalForRebookingProcurement_PassesRebookingFlagToFileStorage()
     {
         // Arrange
-        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(7));
         await SeedProcurementAsync(ProcurementNumber, activeDeadline, nameof(ProcurementType.Rebooking));
 
         Guid messageId = Guid.NewGuid();
@@ -983,7 +1048,7 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     public async Task Consume_ProposalWithoutAttachments_StoresProcessedRecordAndSkipsFiles()
     {
         // Arrange
-        DateOnly activeDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7));
+        DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(7));
         await SeedProcurementAsync(ProcurementNumber, activeDeadline);
 
         Guid messageId = Guid.NewGuid();

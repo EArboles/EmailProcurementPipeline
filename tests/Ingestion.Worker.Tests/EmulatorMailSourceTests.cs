@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 
@@ -50,7 +51,7 @@ public sealed class EmulatorMailSourceTests
     /// Создаёт эмулятор источника писем без задержки между письмами.
     /// </summary>
     /// <returns>Экземпляр <see cref="EmulatorMailSource"/>.</returns>
-    private static EmulatorMailSource CreateSource() => new(TimeSpan.Zero);
+    private static EmulatorMailSource CreateSource() => new(TimeProvider.System, TimeSpan.Zero);
 
     /// <summary>
     /// Полностью вычитывает поток писем из источника без отмены.
@@ -204,6 +205,35 @@ public sealed class EmulatorMailSourceTests
 
             Assert.Equal(firstContent, secondContent);
         }
+    }
+
+    /// <summary>
+    /// Метки <c>OccurredAt</c>/<c>ReceivedAt</c> берутся из <see cref="FakeTimeProvider"/>:
+    /// после сдвига времени вперёд новые письма получают уже сдвинутые метки.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_FakeTimeProviderAdvancedForward_UsesVirtualTimeForTimestamps()
+    {
+        // Arrange: «сейчас» — 15.03.2026 10:30 UTC.
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2026, 3, 15, 10, 30, 0, TimeSpan.Zero));
+        EmulatorMailSource source = new(timeProvider, TimeSpan.Zero);
+
+        // Act 1: чтение по текущему виртуальному времени.
+        List<EmailReceived> firstPass = await ReadAllAsync(source);
+        DateTime firstNow = timeProvider.GetUtcNow().UtcDateTime;
+
+        // Assert 1: все письма помечены виртуальным временем.
+        Assert.All(firstPass, message => Assert.Equal(firstNow, message.OccurredAt));
+        Assert.All(firstPass, message => Assert.Equal(firstNow, message.ReceivedAt));
+
+        // Act 2: сдвигаем время на три дня вперёд и читаем снова.
+        timeProvider.Advance(TimeSpan.FromDays(3));
+        List<EmailReceived> secondPass = await ReadAllAsync(source);
+        DateTime secondNow = timeProvider.GetUtcNow().UtcDateTime;
+
+        // Assert 2: метки сдвинулись вместе с виртуальным временем.
+        Assert.NotEqual(firstNow, secondNow);
+        Assert.All(secondPass, message => Assert.Equal(secondNow, message.ReceivedAt));
     }
 
     /// <summary>

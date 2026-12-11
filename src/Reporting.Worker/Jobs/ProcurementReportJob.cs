@@ -28,11 +28,16 @@ namespace Reporting.Worker.Jobs;
 /// а экземпляр Job живёт дольше одной области, поэтому контекст создаётся в отдельной области на запуск.
 /// </param>
 /// <param name="reportingOptions">Настройки Reporting.Worker (корневой путь хранилища, интервал опроса).</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c> для симуляции работы в течение нескольких дней.
+/// </param>
 /// <param name="logger">Логгер.</param>
 [DisallowConcurrentExecution]
 public partial class ProcurementReportJob(
     IServiceScopeFactory scopeFactory,
     IOptions<ReportingSettings> reportingOptions,
+    TimeProvider timeProvider,
     ILogger<ProcurementReportJob> logger) : IJob
 {
     /// <summary>
@@ -69,7 +74,7 @@ public partial class ProcurementReportJob(
             throw new InvalidOperationException("Не задан корневой путь хранилища 'Reporting:RootPath'.");
         }
 
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
 
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         ProcurementDbContext dbContext = scope.ServiceProvider.GetRequiredService<ProcurementDbContext>();
@@ -130,6 +135,8 @@ public partial class ProcurementReportJob(
         ProcurementEntity procurement,
         CancellationToken cancellationToken)
     {
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+
         logger.LogInformation(
             "Формирование итогового отчёта по закупке {ProcurementNumber} (Тип: {Type}, Срок подачи заявок: {Deadline}).",
             procurement.Number, procurement.Type, procurement.Deadline);
@@ -151,10 +158,11 @@ public partial class ProcurementReportJob(
             .ThenBy(proposal => proposal.Contractor, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        // Папка закупки: {RootPath}/{Год}/{Номер}/ (ТЗ §3.3.1). Год берётся из номера закупки.
+        // Папка закупки: {RootPath}/{Год}/{Номер}/ (ТЗ §3.3.1). Год берётся из номера закупки,
+        // а если его нет — из текущего времени поставщика времени.
         string procurementFolder = Path.Combine(
             reportingOptions.Value.RootPath,
-            ResolveYear(procurement.Number),
+            ResolveYear(procurement.Number, now.Year),
             SanitizePathSegment(procurement.Number));
 
         Directory.CreateDirectory(procurementFolder);
@@ -162,18 +170,17 @@ public partial class ProcurementReportJob(
         string reportPath = Path.Combine(procurementFolder, ReportFileName);
 
         // Генерация PDF по макету «Итоги торгов» (ТЗ §3.3.1).
-        GenerateReportPdf(procurement, proposals, reportPath);
+        GenerateReportPdf(procurement, proposals, reportPath, now);
 
         logger.LogInformation(
             "Итоговый отчёт по закупке {ProcurementNumber} сохранён по пути {ReportPath} (Контрагентов в отчёте: {ContractorCount}).",
             procurement.Number, reportPath, proposals.Count);
 
         // Запись в таблицу reports (ТЗ §8): повторный запуск обновляет существующую запись.
-        await UpsertReportAsync(dbContext, procurement.Number, reportPath, cancellationToken);
+        await UpsertReportAsync(dbContext, procurement.Number, reportPath, now, cancellationToken);
 
         // Смена состояния закупки: Open -> Reported (ТЗ §8). Выполняется одним UPDATE,
         // поэтому запись не попадёт в выборку следующего запуска.
-        DateTime now = DateTime.UtcNow;
         int affectedRows = await dbContext.Procurements
             .Where(entity => entity.Id == procurement.Id && entity.State == OpenState)
             .ExecuteUpdateAsync(
@@ -203,12 +210,14 @@ public partial class ProcurementReportJob(
     /// <param name="procurement">Данные закупки.</param>
     /// <param name="proposals">Уникальные контрагенты с датами подачи предложений.</param>
     /// <param name="reportPath">Полный путь, по которому сохраняется PDF-отчёт.</param>
+    /// <param name="now">Текущее время (UTC) для футера «Отчёт сформирован».</param>
     private static void GenerateReportPdf(
         ProcurementEntity procurement,
         IReadOnlyList<ContractorProposal> proposals,
-        string reportPath)
+        string reportPath,
+        DateTime now)
     {
-        string generatedAt = DateTime.UtcNow.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+        string generatedAt = now.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
         string typeDisplayName = ResolveTypeDisplayName(procurement.Type);
 
         string responsible = string.IsNullOrWhiteSpace(procurement.Responsible)
@@ -354,11 +363,13 @@ public partial class ProcurementReportJob(
     /// <param name="dbContext">Контекст базы данных.</param>
     /// <param name="procurementNumber">Номер закупки.</param>
     /// <param name="reportPath">Путь к сформированному PDF-отчёту.</param>
+    /// <param name="generatedAt">Время генерации отчёта (UTC), записываемое в таблицу <c>reports</c>.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
     private static async Task UpsertReportAsync(
         ProcurementDbContext dbContext,
         string procurementNumber,
         string reportPath,
+        DateTime generatedAt,
         CancellationToken cancellationToken)
     {
         ReportEntity? existing = await dbContext.Reports
@@ -367,7 +378,7 @@ public partial class ProcurementReportJob(
         if (existing is not null)
         {
             existing.ReportPath = reportPath;
-            existing.GeneratedAt = DateTime.UtcNow;
+            existing.GeneratedAt = generatedAt;
         }
         else
         {
@@ -375,7 +386,7 @@ public partial class ProcurementReportJob(
             {
                 ProcurementNumber = procurementNumber,
                 ReportPath = reportPath,
-                GeneratedAt = DateTime.UtcNow
+                GeneratedAt = generatedAt
             });
         }
 
@@ -384,14 +395,15 @@ public partial class ProcurementReportJob(
 
     /// <summary>
     /// Определяет год закупки. Если в номере присутствует год (например, <c>ЗК-2024-00123</c>),
-    /// берётся он; иначе используется текущий год (UTC).
+    /// берётся он; иначе используется текущий год (UTC) из поставщика времени.
     /// </summary>
     /// <param name="procurementNumber">Номер закупки.</param>
+    /// <param name="currentYear">Текущий год (UTC) — запасной вариант, если в номере нет года.</param>
     /// <returns>Год в виде строки из четырёх цифр.</returns>
-    private static string ResolveYear(string procurementNumber)
+    private static string ResolveYear(string procurementNumber, int currentYear)
     {
         Match match = YearRegex().Match(procurementNumber);
-        return match.Success ? match.Value : DateTime.UtcNow.Year.ToString(CultureInfo.InvariantCulture);
+        return match.Success ? match.Value : currentYear.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>

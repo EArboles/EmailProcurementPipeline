@@ -37,6 +37,10 @@ namespace Storage.Worker.Consumers;
 /// Если письмо совпадает с инструкцией, оно игнорируется и перемещается в указанную папку.
 /// </param>
 /// <param name="mailRouter">Маршрутизатор писем (<see cref="IMailRouter"/>), перемещающий письма в папки.</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c> для симуляции обработки в течение нескольких дней.
+/// </param>
 public class EmailReceivedConsumer(
     ILogger<EmailReceivedConsumer> logger,
     ProcurementDbContext dbContext,
@@ -46,7 +50,8 @@ public class EmailReceivedConsumer(
     IOptions<ProcurementSettings> procurementOptions,
     IPublishEndpoint publishEndpoint,
     IOptions<RoutingSettings> routingOptions,
-    IMailRouter mailRouter) : IConsumer<EmailReceived>
+    IMailRouter mailRouter,
+    TimeProvider timeProvider) : IConsumer<EmailReceived>
 {
     /// <summary>
     /// Шаблон регулярного выражения по умолчанию для извлечения номера закупки (ТЗ §6),
@@ -496,7 +501,7 @@ public class EmailReceivedConsumer(
         }
 
         // Проверка 2 (дедлайн): заявки после срока подачи не принимаются (ТЗ §3.2.2).
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
 
         if (procurement.Deadline.HasValue && procurement.Deadline.Value < today)
         {
@@ -594,7 +599,7 @@ public class EmailReceivedConsumer(
     /// <returns>Сущность добавленной либо обновлённой закупки.</returns>
     private async Task<ProcurementEntity> UpsertProcurementAsync(ProcurementData data, CancellationToken cancellationToken)
     {
-        DateTime now = DateTime.UtcNow;
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
         string type = data.Type.ToString();
 
         ProcurementEntity? existing = await dbContext.Procurements
@@ -651,7 +656,7 @@ public class EmailReceivedConsumer(
     /// <param name="status">Статус обработки письма.</param>
     /// <param name="classification">Классификация письма.</param>
     /// <returns>Готовая к сохранению сущность письма.</returns>
-    private static EmailEntity CreateEmailEntity(
+    private EmailEntity CreateEmailEntity(
         EmailReceived message,
         EmailStatus status,
         EmailClassification classification) => new()
@@ -662,7 +667,7 @@ public class EmailReceivedConsumer(
             ReceivedAt = message.ReceivedAt,
             Status = status,
             Classification = classification,
-            ProcessedAt = DateTime.UtcNow
+            ProcessedAt = timeProvider.GetUtcNow().UtcDateTime
         };
 
     /// <summary>
@@ -712,7 +717,7 @@ public class EmailReceivedConsumer(
             Contractor = string.IsNullOrWhiteSpace(contractorName) ? null : contractorName,
             FileName = attachment.Name,
             StoragePath = savedPath,
-            SavedAt = DateTime.UtcNow
+            SavedAt = timeProvider.GetUtcNow().UtcDateTime
         };
     }
 

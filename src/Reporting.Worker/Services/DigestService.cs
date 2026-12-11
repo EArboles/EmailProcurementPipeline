@@ -20,11 +20,16 @@ namespace Reporting.Worker.Services;
 /// <param name="dbContext">Контекст базы данных (scoped).</param>
 /// <param name="reportingOptions">Настройки Reporting.Worker.</param>
 /// <param name="publishEndpoint">Публикация события <see cref="DigestReady"/>.</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c> для симуляции нескольких дней работы.
+/// </param>
 /// <param name="logger">Логгер.</param>
 public class DigestService(
     ProcurementDbContext dbContext,
     IOptions<ReportingSettings> reportingOptions,
     IPublishEndpoint publishEndpoint,
+    TimeProvider timeProvider,
     ILogger<DigestService> logger) : IDigestService
 {
     /// <summary>Состояние закупки после формирования итогового отчёта (ТЗ §8).</summary>
@@ -48,7 +53,7 @@ public class DigestService(
             throw new InvalidOperationException("Не задан корневой путь хранилища 'Reporting:RootPath'.");
 
         int windowHours = settings.Digest.WindowHours > 0 ? settings.Digest.WindowHours : DefaultWindowHours;
-        DateTime now = DateTime.UtcNow;
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
         DateTime windowStart = now.AddHours(-windowHours);
         DateOnly digestDate = DateOnly.FromDateTime(now);
         string correlationId = $"digest-{digestDate:yyyy-MM-dd}";
@@ -78,7 +83,7 @@ public class DigestService(
 
         string digestPath = Path.Combine(digestDirectory, $"{digestDate:yyyy-MM-dd}.pdf");
 
-        GenerateDigestPdf(digestDate, rows, digestPath);
+        GenerateDigestPdf(digestDate, rows, digestPath, now);
 
         string formattedDate = digestDate.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
         string subject = $"Дайджест закупок за {formattedDate}";
@@ -169,10 +174,11 @@ public class DigestService(
     /// <param name="digestDate">Дата дайджеста.</param>
     /// <param name="rows">Строки таблицы.</param>
     /// <param name="digestPath">Полный путь сохранения PDF.</param>
-    private static void GenerateDigestPdf(DateOnly digestDate, IReadOnlyList<DigestRow> rows, string digestPath)
+    /// <param name="now">Текущее время (UTC) для футера «Дайджест сформирован».</param>
+    private static void GenerateDigestPdf(DateOnly digestDate, IReadOnlyList<DigestRow> rows, string digestPath, DateTime now)
     {
         string formattedDate = digestDate.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
-        string generatedAt = DateTime.UtcNow.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+        string generatedAt = now.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
 
         Document.Create(document =>
         {

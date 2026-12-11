@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Procurement.Data;
 using Procurement.Data.Entities;
 using Procurement.Testing;
@@ -357,6 +358,54 @@ public sealed class ProcurementReportJobTests : IDisposable
         string pdfText = PdfTestHelper.ReadText(GetExpectedReportPath(ProcurementNumber));
 
         Assert.Contains("Тип торгов: Переторжка", pdfText);
+    }
+
+    /// <summary>
+    /// Симуляция работы в течение нескольких дней через <see cref="FakeTimeProvider"/>:
+    /// пока срок подачи заявок не наступил, отчёт не формируется; после сдвига времени вперёд
+    /// закупка попадает в выборку, а <c>GeneratedAt</c> пишется по «виртуальному» времени.
+    /// </summary>
+    [Fact]
+    public async Task Execute_FakeTimeProviderAdvancedForward_GeneratesReportOnlyAfterDeadline()
+    {
+        // Arrange: «сегодня» — 10.01.2026, срок подачи заявок — 11.01.2026.
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2026, 1, 10, 12, 0, 0, TimeSpan.Zero));
+        ServiceProvider serviceProvider = CreateServiceProvider();
+
+        ProcurementEntity procurement = CreateProcurement(ProcurementNumber, new DateOnly(2026, 1, 11));
+
+        await SeedAsync(
+            serviceProvider,
+            procurement,
+            CreateAttachment(
+                procurement.Id,
+                "ООО Ромашка",
+                "proposal.pdf",
+                timeProvider.GetUtcNow().UtcDateTime.AddDays(-1)));
+
+        ProcurementReportJob job = ReportJobTestHarness.CreateJob(
+            serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+            _storageDirectory.Path,
+            timeProvider);
+
+        // Act 1: дедлайн ещё не наступил — закупка не должна попасть в выборку.
+        await job.Execute(ReportJobTestHarness.CreateJobContext());
+
+        // Assert 1: отчёт и запись в таблице reports отсутствуют.
+        Assert.Empty(await LoadReportsAsync(serviceProvider));
+        Assert.False(File.Exists(GetExpectedReportPath(ProcurementNumber)));
+
+        // Act 2: сдвигаем время на два дня вперёд — дедлайн становится просроченным.
+        timeProvider.Advance(TimeSpan.FromDays(2));
+
+        await job.Execute(ReportJobTestHarness.CreateJobContext());
+
+        // Assert 2: отчёт сформирован, GeneratedAt равен «виртуальному» текущему времени.
+        string reportPath = GetExpectedReportPath(ProcurementNumber);
+        Assert.True(File.Exists(reportPath), $"Отчёт не найден: {reportPath}");
+
+        ReportEntity report = Assert.Single(await LoadReportsAsync(serviceProvider));
+        Assert.Equal(timeProvider.GetUtcNow().UtcDateTime, report.GeneratedAt);
     }
 
     /// <summary>

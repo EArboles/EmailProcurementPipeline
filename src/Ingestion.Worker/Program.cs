@@ -32,8 +32,13 @@ builder.Services.AddMassTransit(x =>
     });
 });
 
+// Поставщик текущего времени (UTC): используется эмулятором почты для меток ReceivedAt/OccurredAt.
+// В тестах подменяется FakeTimeProvider (Microsoft.Extensions.TimeProvider.Testing).
+builder.Services.AddSingleton(TimeProvider.System);
+
 // --- РЕГИСТРАЦИЯ АБСТРАКЦИЙ ПОЧТОВОГО ИСТОЧНИКА (ТЗ §3.1.1) ---
 // MVP: используется эмулятор. Для реального Exchange/Outlook достаточно подменить реализации.
+// TimeProvider внедряется в конструктор EmulatorMailSource через DI; задержка между письмами — по умолчанию.
 builder.Services.AddSingleton<IMailSource, EmulatorMailSource>();
 builder.Services.AddSingleton<IMailRouter, EmulatorMailRouter>();
 

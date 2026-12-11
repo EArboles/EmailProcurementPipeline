@@ -30,6 +30,10 @@ string connectionString = builder.Configuration.GetConnectionString("DefaultConn
 builder.Services.AddDbContext<ProcurementDbContext>(options =>
     options.UseNpgsql(connectionString));
 
+// Поставщик текущего времени (UTC): используется консьюмером писем и файловым хранилищем.
+// В тестах подменяется FakeTimeProvider (Microsoft.Extensions.TimeProvider.Testing).
+builder.Services.AddSingleton(TimeProvider.System);
+
 // Настройки файлового хранилища через Options Pattern и сервис сохранения вложений.
 builder.Services.Configure<StorageSettings>(builder.Configuration.GetSection("Storage"));
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
