@@ -106,6 +106,32 @@ public class EmailReceivedConsumer(
     private const string PdfExtension = ".pdf";
 
     /// <summary>
+    /// Целевая папка успешно обработанных писем с домашнего домена (ТЗ §3.3.4).
+    /// </summary>
+    private const string ProcessedHomeDomainFolder = "Обработано (Домашний домен)";
+
+    /// <summary>
+    /// Целевая папка успешно обработанных писем контрагентов (ТЗ §3.3.4).
+    /// </summary>
+    private const string ProcessedContractorsFolder = "Обработано (Контрагенты)";
+
+    /// <summary>
+    /// Целевая папка писем, не отнесённых к объявлению или отклику — например, писем без вложений
+    /// (ТЗ §3.2.4, §7.3).
+    /// </summary>
+    private const string OtherFolder = "Прочее";
+
+    /// <summary>
+    /// Целевая папка ошибочных писем с домашнего домена (ТЗ §3.3.4).
+    /// </summary>
+    private const string ErrorsHomeDomainFolder = "Ошибки (Домашний домен)";
+
+    /// <summary>
+    /// Целевая папка ошибочных писем контрагентов (ТЗ §3.3.4).
+    /// </summary>
+    private const string ErrorsContractorsFolder = "Ошибки (Контрагенты)";
+
+    /// <summary>
     /// Причина автоответа: закупка с указанным номером не найдена в БД (ТЗ §3.2.2).
     /// </summary>
     private const string ReasonProcurementNotFound = "Закупка не найдена";
@@ -335,12 +361,17 @@ public class EmailReceivedConsumer(
             dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
             await dbContext.SaveChangesAsync(context.CancellationToken);
 
+            // Оригинал перемещается в папку ошибок по домену отправителя (ТЗ §3.3.4).
+            string errorsFolder = GetErrorsFolder(message);
+            await mailRouter.MoveToFolderAsync(message.MessageId, errorsFolder, context.CancellationToken);
+
             logger.LogWarning(
-                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status}.",
+                "В письме-объявлении {MessageId} не найден номер закупки ни в одном из источников ({Sources}) (Причина: {Reason}). Письмо сохранено со статусом {Status} и перемещено в папку {FolderName}.",
                 message.MessageId,
                 string.Join(", ", GetNumberSources()),
                 parseErrorMessage ?? "нет PDF",
-                EmailStatus.Failed);
+                EmailStatus.Failed,
+                errorsFolder);
 
             return;
         }
@@ -397,9 +428,12 @@ public class EmailReceivedConsumer(
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // 9. Оригинал обработанного объявления перемещается в папку «Обработано (Домашний домен)» (ТЗ §3.3.4).
+        await mailRouter.MoveToFolderAsync(message.MessageId, ProcessedHomeDomainFolder, context.CancellationToken);
+
         logger.LogInformation(
-            "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status}.",
-            message.MessageId, emailEntity.Status);
+            "Письмо-объявление {MessageId} сохранено в базу данных со статусом {Status} и перемещено в папку {FolderName}.",
+            message.MessageId, emailEntity.Status, ProcessedHomeDomainFolder);
     }
 
     /// <summary>
@@ -517,9 +551,11 @@ public class EmailReceivedConsumer(
         string contractorName = ExtractDomain(message.From);
 
         List<AttachmentEntity> attachments = [];
-        if (message.Attachments.Count == 0)
+        // Письмо без вложений — не ошибка (ТЗ §7.3): на диск ничего не сохраняется,
+        // а классификация будет «Прочее» вместо «Отклик» (см. ниже).
+        bool hasAttachments = message.Attachments.Count > 0;
+        if (!hasAttachments)
         {
-            // Письмо без вложений — не ошибка и на диск не сохраняется (ТЗ §7.3).
             logger.LogInformation(
                 "Отклик {MessageId} не содержит вложений. Сохранение файлов пропущено.", message.MessageId);
         }
@@ -548,14 +584,26 @@ public class EmailReceivedConsumer(
             }
         }
 
-        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, EmailClassification.Proposal);
+        // Классификация и целевая папка зависят от наличия вложений (ТЗ §3.3.4, §7.3):
+        // отклик с вложениями — Proposal → «Обработано (Контрагенты)»,
+        // письмо без вложений — Other → «Прочее» (статус в обоих случаях Processed, это не ошибка).
+        EmailClassification classification = hasAttachments
+            ? EmailClassification.Proposal
+            : EmailClassification.Other;
+
+        string targetFolder = hasAttachments ? ProcessedContractorsFolder : OtherFolder;
+
+        EmailEntity emailEntity = CreateEmailEntity(message, EmailStatus.Processed, classification);
         dbContext.Emails.Add(emailEntity);
         dbContext.Attachments.AddRange(attachments);
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // Оригинал перемещается в целевую папку (ТЗ §3.3.4).
+        await mailRouter.MoveToFolderAsync(message.MessageId, targetFolder, context.CancellationToken);
+
         logger.LogInformation(
-            "Письмо-отклик {MessageId} сохранено в базу данных со статусом {Status}.",
-            message.MessageId, emailEntity.Status);
+            "Письмо-отклик {MessageId} сохранено в базу данных со статусом {Status} и классификацией {Classification}. Перемещено в папку {FolderName}.",
+            message.MessageId, emailEntity.Status, classification, targetFolder);
     }
 
     /// <summary>
@@ -575,6 +623,10 @@ public class EmailReceivedConsumer(
         dbContext.Emails.Add(CreateEmailEntity(message, EmailStatus.Failed, EmailClassification.Error));
         await dbContext.SaveChangesAsync(context.CancellationToken);
 
+        // Оригинал перемещается в папку ошибок, которая выбирается по домену отправителя (ТЗ §3.3.4).
+        string errorsFolder = GetErrorsFolder(message);
+        await mailRouter.MoveToFolderAsync(message.MessageId, errorsFolder, context.CancellationToken);
+
         await publishEndpoint.Publish(
             new AutoReplyRequired
             {
@@ -585,9 +637,19 @@ public class EmailReceivedConsumer(
             context.CancellationToken);
 
         logger.LogInformation(
-            "Письмо {MessageId} сохранено со статусом {Status}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
-            message.MessageId, EmailStatus.Failed, nameof(AutoReplyRequired), reason, message.From);
+            "Письмо {MessageId} сохранено со статусом {Status} и перемещено в папку {FolderName}. Опубликовано событие {EventName} (Причина: {Reason}, Получатель: {Recipient}).",
+            message.MessageId, EmailStatus.Failed, errorsFolder, nameof(AutoReplyRequired), reason, message.From);
     }
+
+    /// <summary>
+    /// Определяет папку ошибок по домену отправителя (ТЗ §3.3.4):
+    /// письма с домашнего домена попадают в <c>Ошибки (Домашний домен)</c>,
+    /// письма остальных отправителей — в <c>Ошибки (Контрагенты)</c>.
+    /// </summary>
+    /// <param name="message">Событие с данными письма.</param>
+    /// <returns>Имя целевой папки для письма с ошибкой.</returns>
+    private string GetErrorsFolder(EmailReceived message) =>
+        IsHomeDomain(ExtractDomain(message.From)) ? ErrorsHomeDomainFolder : ErrorsContractorsFolder;
 
     /// <summary>
     /// Сохраняет данные закупки в таблицу <c>procurements</c> либо обновляет существующую запись.

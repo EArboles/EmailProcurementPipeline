@@ -361,6 +361,19 @@ public sealed class EmailReceivedConsumerTests : IDisposable
             Times.Once);
 
     /// <summary>
+    /// Проверяет, что письмо перемещено ровно один раз в указанную папку (ТЗ §3.3.4).
+    /// </summary>
+    /// <param name="messageId">Идентификатор письма.</param>
+    /// <param name="folder">Ожидаемое имя папки.</param>
+    private void VerifyMovedToFolder(Guid messageId, string folder) =>
+        _mailRouterMock.Verify(
+            router => router.MoveToFolderAsync(
+                It.Is<Guid>(id => id == messageId),
+                It.Is<string>(name => name == folder),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+    /// <summary>
     /// Сценарий 1 (объявление): письмо с домашнего домена с номером закупки и PDF.
     /// Вложения сохраняются в корень папки закупки (пустой contractorName), письмо получает статус <c>Processed</c>,
     /// закупка добавляется в БД, автоответ не публикуется (ТЗ §3.2.1, §7.2).
@@ -436,6 +449,33 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
+    /// Маршрутизация оригинала объявления (ТЗ §3.3.4): после успешной обработки письмо
+    /// с домашнего домена перемещается в папку «Обработано (Домашний домен)».
+    /// </summary>
+    [Fact]
+    public async Task Consume_AnnouncementFromHomeDomain_MovesEmailToProcessedHomeDomainFolder()
+    {
+        // Arrange
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateAnnouncement(
+            messageId,
+            $"Объявление закупки {ProcurementNumber}",
+            CreateAttachment("documentation.pdf", "PDF-документация закупки"));
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо перемещено в папку обработанных писем домашнего домена.
+        VerifyMovedToFolder(messageId, "Обработано (Домашний домен)");
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Announcement, entity.Classification);
+    }
+
+    /// <summary>
     /// Домен отправителя сравнивается с <c>Mail:HomeDomain</c> без учёта регистра (ТЗ §3.2.1).
     /// </summary>
     [Fact]
@@ -496,7 +536,8 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
     /// <summary>
     /// Номер закупки не найден ни в PDF, ни в теме письма: письмо сохраняется со статусом <c>Error</c>,
-    /// вложения не сохраняются (в папку «Без-номера» файлы не попадают), автоответ не публикуется.
+    /// вложения не сохраняются (в папку «Без-номера» файлы не попадают), автоответ не публикуется,
+    /// оригинал перемещается в папку «Ошибки (Домашний домен)» по домену отправителя (ТЗ §3.3.4).
     /// </summary>
     [Fact]
     public async Task Consume_AnnouncementWithoutNumberInSubjectAndPdf_StoresErrorAndSkipsFiles()
@@ -521,6 +562,9 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(EmailStatus.Failed, entity.Status);
         Assert.Equal(EmailClassification.Error, entity.Classification);
         Assert.Equal(0, await _dbContext.Attachments.CountAsync());
+
+        // Assert: оригинал перемещён в папку ошибок домашнего домена.
+        VerifyMovedToFolder(messageId, "Ошибки (Домашний домен)");
     }
 
     /// <summary>
@@ -821,7 +865,8 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     /// <summary>
     /// Сценарий 2 (отклик по несуществующей закупке): закупка с номером из темы не найдена в БД.
     /// Письмо сохраняется со статусом <c>Error</c>, файлы не сохраняются,
-    /// публикуется <see cref="AutoReplyRequired"/> с причиной «Закупка не найдена» (ТЗ §3.2.2).
+    /// публикуется <see cref="AutoReplyRequired"/> с причиной «Закупка не найдена» (ТЗ §3.2.2),
+    /// оригинал перемещается в папку «Ошибки (Контрагенты)» (ТЗ §3.3.4).
     /// </summary>
     [Fact]
     public async Task Consume_ProposalForMissingProcurement_StoresErrorAndPublishesAutoReply()
@@ -845,6 +890,9 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         Assert.Equal(messageId, entity.MessageId);
         Assert.Equal(ContractorAddress, entity.FromAddress);
         Assert.Equal(EmailStatus.Failed, entity.Status);
+
+        // Assert: оригинал перемещён в папку ошибок контрагентов.
+        VerifyMovedToFolder(messageId, "Ошибки (Контрагенты)");
 
         // Assert: опубликовано событие автоответа с корректными полями.
         VerifyAutoReplyPublished(messageId, ContractorAddress, ReasonProcurementNotFound);
@@ -1006,6 +1054,36 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
+    /// Маршрутизация оригинала отклика (ТЗ §3.3.4): после успешной обработки письмо
+    /// контрагента перемещается в папку «Обработано (Контрагенты)».
+    /// </summary>
+    [Fact]
+    public async Task Consume_ProposalBeforeDeadline_MovesEmailToProcessedContractorsFolder()
+    {
+        // Arrange
+        DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(7));
+        await SeedProcurementAsync(ProcurementNumber, activeDeadline);
+
+        Guid messageId = Guid.NewGuid();
+        EmailReceived message = CreateProposal(
+            messageId,
+            $"Предложение по закупке {ProcurementNumber}",
+            CreateAttachment("proposal.pdf", "Коммерческое предложение"));
+
+        EmailReceivedConsumer consumer = CreateConsumer();
+
+        // Act
+        await consumer.Consume(CreateConsumeContext(message).Object);
+
+        // Assert: письмо перемещено в папку обработанных писем контрагентов.
+        VerifyMovedToFolder(messageId, "Обработано (Контрагенты)");
+
+        EmailEntity entity = await _dbContext.Emails.SingleAsync();
+        Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Proposal, entity.Classification);
+    }
+
+    /// <summary>
     /// Отклик по закупке в состоянии переторжки: файлы сохраняются с признаком <c>isRebooking = true</c>,
     /// чтобы вложения переторжки не смешивались с первичными (ТЗ §7.2).
     /// </summary>
@@ -1041,11 +1119,12 @@ public sealed class EmailReceivedConsumerTests : IDisposable
     }
 
     /// <summary>
-    /// Отклик без вложений не является ошибкой (ТЗ §7.3):
-    /// файлы не сохраняются, письмо получает статус <c>Processed</c>, автоответ не публикуется.
+    /// Письмо без вложений не является ошибкой (ТЗ §7.3): файлы не сохраняются, автоответ не публикуется,
+    /// статус остаётся <c>Processed</c>, классификация — <c>Other</c>, а оригинал перемещается
+    /// в папку «Прочее» (ТЗ §3.2.4, §3.3.4).
     /// </summary>
     [Fact]
-    public async Task Consume_ProposalWithoutAttachments_StoresProcessedRecordAndSkipsFiles()
+    public async Task Consume_ProposalWithoutAttachments_ClassifiedAsOtherAndMovedToOtherFolder()
     {
         // Arrange
         DateOnly activeDeadline = DateOnly.FromDateTime(UtcNow.AddDays(7));
@@ -1059,12 +1138,16 @@ public sealed class EmailReceivedConsumerTests : IDisposable
         // Act
         await consumer.Consume(CreateConsumeContext(message).Object);
 
-        // Assert
+        // Assert: файлы не сохранены, автоответ не опубликован (письмо без вложений — не ошибка).
         VerifyAttachmentNeverSaved();
         VerifyAutoReplyNeverPublished();
 
+        // Assert: статус Processed, но классификация «Прочее» и папка «Прочее».
         EmailEntity entity = await _dbContext.Emails.SingleAsync();
         Assert.Equal(EmailStatus.Processed, entity.Status);
+        Assert.Equal(EmailClassification.Other, entity.Classification);
+
+        VerifyMovedToFolder(messageId, "Прочее");
     }
 
     /// <summary>
