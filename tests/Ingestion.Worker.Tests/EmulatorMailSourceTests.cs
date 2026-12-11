@@ -258,5 +258,48 @@ public sealed class EmulatorMailSourceTests
         // Assert
         await Assert.ThrowsAnyAsync<OperationCanceledException>(ReadWithCancellationAsync);
     }
+
+    /// <summary>
+    /// Параметр <c>messageCount</c> задаёт длину потока: источник отдаёт ровно столько писем,
+    /// повторяя шаблонный набор циклами. Именно это используется в нагрузочном тесте на 500 писем.
+    /// </summary>
+    /// <param name="messageCount">Запрошенное количество писем.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(500)]
+    public async Task ReadAsync_CustomMessageCount_ReturnsRequestedNumberOfEmails(int messageCount)
+    {
+        // Arrange
+        string[] templateSubjects =
+            [AnnouncementSubject, ProposalSubject, ProposalSubject, AutoReplySubject, KimSubject];
+        EmulatorMailSource source = new(TimeProvider.System, TimeSpan.Zero, messageCount);
+
+        // Act
+        List<EmailReceived> messages = await ReadAllAsync(source);
+
+        // Assert: длина потока и уникальность идентификаторов (иначе идемпотентность отбросит письма).
+        Assert.Equal(messageCount, messages.Count);
+        Assert.Equal(messageCount, messages.Select(message => message.MessageId).Distinct().Count());
+
+        // Assert: шаблонный цикл повторяется, поэтому типы писем распределены по шаблону.
+        for (int index = 0; index < messageCount; index++)
+            Assert.Equal(templateSubjects[index % ExpectedMessageCount], messages[index].Subject);
+    }
+
+    /// <summary>
+    /// Неположительное количество писем — ошибка конфигурации: источник не должен
+    /// молча отдавать пустой поток (это маскировало бы сломанный нагрузочный тест).
+    /// </summary>
+    /// <param name="messageCount">Некорректное количество писем.</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Constructor_NonPositiveMessageCount_ThrowsArgumentOutOfRangeException(int messageCount)
+    {
+        // Act & Assert
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new EmulatorMailSource(TimeProvider.System, TimeSpan.Zero, messageCount));
+    }
 }
 

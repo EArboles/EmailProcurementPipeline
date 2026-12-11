@@ -10,11 +10,18 @@ namespace Ingestion.Worker;
 
 /// <summary>
 /// Эмулятор почтового источника (MVP, ТЗ §3.1.1).
-/// Генерирует фиксированный набор писем (объявление, два отклика и автоответ-робот)
+/// Генерирует набор писем (объявление, два отклика, автоответ-робот и письмо с инструкцией «КИМ»)
 /// и возвращает их как поток <see cref="IAsyncEnumerable{T}"/> вместо немедленной публикации в шину.
+/// Количество писем задаётся параметром <c>messageCount</c>: шаблонный набор повторяется циклами,
+/// что позволяет использовать источник как в обычных тестах (5 писем), так и в нагрузочных (сотни писем).
 /// </summary>
 public class EmulatorMailSource : IMailSource
 {
+    /// <summary>
+    /// Количество писем, генерируемых эмулятором по умолчанию (один полный шаблонный цикл).
+    /// </summary>
+    public const int DefaultMessageCount = 5;
+
     /// <summary>
     /// Задержка между письмами по умолчанию (5 секунд), эмулирующая реальное поступление почты.
     /// </summary>
@@ -32,6 +39,13 @@ public class EmulatorMailSource : IMailSource
     private readonly TimeProvider _timeProvider;
 
     /// <summary>
+    /// Сколько писем отдаст источник за одно чтение потока.
+    /// Набор шаблонов (объявление, два отклика, робот, «КИМ») повторяется циклами,
+    /// а последний цикл обрезается до нужного количества.
+    /// </summary>
+    private readonly int _messageCount;
+
+    /// <summary>
     /// Создаёт эмулятор источника писем.
     /// </summary>
     /// <param name="timeProvider">
@@ -41,10 +55,24 @@ public class EmulatorMailSource : IMailSource
     /// <param name="delayBetweenEmails">
     /// Задержка между письмами; по умолчанию 5 секунд. В тестах задаётся <see cref="TimeSpan.Zero"/>.
     /// </param>
-    public EmulatorMailSource(TimeProvider timeProvider, TimeSpan? delayBetweenEmails = null)
+    /// <param name="messageCount">
+    /// Сколько писем сгенерировать за одно чтение потока. По умолчанию —
+    /// <see cref="DefaultMessageCount"/> (один полный шаблонный цикл из пяти писем).
+    /// В нагрузочных тестах задаётся, например, 500.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="messageCount"/> меньше либо равен нулю.
+    /// </exception>
+    public EmulatorMailSource(
+        TimeProvider timeProvider,
+        TimeSpan? delayBetweenEmails = null,
+        int messageCount = DefaultMessageCount)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(messageCount, 1);
+
         _timeProvider = timeProvider;
         _delayBetweenEmails = delayBetweenEmails ?? DefaultDelayBetweenEmails;
+        _messageCount = messageCount;
     }
 
     /// <summary>
@@ -107,11 +135,36 @@ public class EmulatorMailSource : IMailSource
     }
 
     /// <summary>
-    /// Формирует набор тестовых писем: объявление закупки, два отклика контрагентов и письмо-робот.
+    /// Формирует поток писем заданного размера: шаблонный набор повторяется циклами
+    /// (объявление → два отклика → робот → «КИМ»), последний цикл обрезается по <see cref="_messageCount"/>.
+    /// Метки времени берутся из поставщика времени на момент создания каждого письма,
+    /// поэтому в тестах их можно сдвигать вперёд между письмами.
+    /// </summary>
+    /// <returns>Последовательность писем <see cref="EmailReceived"/> нужной длины.</returns>
+    private IEnumerable<EmailReceived> BuildMessages()
+    {
+        int produced = 0;
+
+        while (produced < _messageCount)
+        {
+            foreach (EmailReceived message in BuildTemplateMessages())
+            {
+                if (produced >= _messageCount)
+                    yield break;
+
+                produced++;
+                yield return message;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Формирует один шаблонный набор тестовых писем: объявление закупки, два отклика контрагентов,
+    /// письмо-робот и письмо с инструкцией маршрутизации «КИМ».
     /// Метки времени берутся из поставщика времени, поэтому в тестах их можно сдвигать вперёд.
     /// </summary>
-    /// <returns>Последовательность писем <see cref="EmailReceived"/>.</returns>
-    private IEnumerable<EmailReceived> BuildMessages()
+    /// <returns>Последовательность из пяти писем <see cref="EmailReceived"/>.</returns>
+    private IEnumerable<EmailReceived> BuildTemplateMessages()
     {
         // 1. Объявление закупки (от домашнего домена). Байты берутся из кэша —
         // повторная генерация не выполняется, содержимое идентично между запусками.
