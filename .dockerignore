@@ -1,0 +1,33 @@
+# ===== Контекст сборки Docker-образов =====
+# Исключаем артефакты сборки, тесты, документацию и секреты:
+# контекст должен содержать только исходники src/ и файлы проектов.
+
+# Артефакты сборки
+**/bin/
+**/obj/
+**/TestResults/
+*.log
+build.log
+unit-tests.log
+integration-tests.log
+
+# Git и CI
+.git/
+.github/
+
+# Тесты и документация
+tests/
+docs/
+*.md
+!src/**/*.md
+
+# Секреты и локальная конфигурация (внутри контейнера используются переменные окружения)
+.env
+.env.*
+**/appsettings.Development.json
+**/appsettings.*.local.json
+**/secrets.json
+
+# Файлы, не нужные внутри образа
+docker-compose*.yml
+*.runsettings

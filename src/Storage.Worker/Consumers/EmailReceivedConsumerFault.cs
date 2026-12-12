@@ -1,5 +1,4 @@
 using MassTransit;
-
 using Procurement.Shared.Messages;
 
 namespace Storage.Worker.Consumers;

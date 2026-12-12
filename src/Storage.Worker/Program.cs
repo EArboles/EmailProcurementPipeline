@@ -1,6 +1,5 @@
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;
@@ -108,4 +107,66 @@ builder.Services.AddMassTransit(x =>
 builder.Services.AddHostedService<Worker>();
 
 IHost host = builder.Build();
+
+// Применяем миграции EF Core до запуска хоста: без схемы консьюмеры не смогут сохранять письма.
+// Scope создаётся из построенного контейнера (builder.Build()), но до host.Run(),
+// поэтому миграции гарантированно выполняются раньше старта обработки очередей.
+// Reporting.Worker и Procurement.Api миграции не применяют — это ответственность Storage.Worker.
+Microsoft.Extensions.Logging.ILogger migrationLogger = host.Services
+    .GetRequiredService<ILoggerFactory>()
+    .CreateLogger("Storage.Worker.Migrations");
+
+await ApplyMigrationsAsync(host, migrationLogger);
+
 host.Run();
+
+/// <summary>
+/// Применяет миграции базы данных с повторными попытками.
+/// Повторы нужны, пока контейнер PostgreSQL поднимается (healthcheck compose не гарантирует
+/// полную готовность принимать подключения в момент старта воркера).
+/// </summary>
+/// <param name="host">Построенный хост приложения (источник DI-контейнера).</param>
+/// <param name="logger">Логгер для записи результата.</param>
+static async Task ApplyMigrationsAsync(IHost host, Microsoft.Extensions.Logging.ILogger logger)
+{
+    const int maxAttempts = 3;
+    TimeSpan delay = TimeSpan.FromSeconds(5);
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++)
+    {
+        try
+        {
+            using IServiceScope scope = host.Services.CreateScope();
+            ProcurementDbContext dbContext = scope.ServiceProvider.GetRequiredService<ProcurementDbContext>();
+
+            await dbContext.Database.MigrateAsync();
+
+            logger.LogInformation(
+                "Миграции базы данных применены успешно (попытка {Attempt} из {MaxAttempts}).",
+                attempt,
+                maxAttempts);
+
+            return;
+        }
+        catch (Exception exception) when (attempt < maxAttempts)
+        {
+            logger.LogWarning(
+                exception,
+                "Не удалось применить миграции базы данных (попытка {Attempt} из {MaxAttempts}). Повтор через {DelaySeconds} с.",
+                attempt,
+                maxAttempts,
+                delay.TotalSeconds);
+
+            await Task.Delay(delay);
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Не удалось применить миграции базы данных после {MaxAttempts} попыток. Приложение останавливается.",
+                maxAttempts);
+
+            throw;
+        }
+    }
+}

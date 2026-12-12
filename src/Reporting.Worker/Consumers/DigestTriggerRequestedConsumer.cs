@@ -1,5 +1,4 @@
 using MassTransit;
-using Microsoft.Extensions.DependencyInjection;
 using Procurement.Shared.Messages;
 using Reporting.Worker.Services;
 

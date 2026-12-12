@@ -614,7 +614,9 @@ public class EmailReceivedConsumer(
             {
                 MessageId = message.MessageId,
                 RecipientEmail = message.From,
-                Reason = reason
+                Reason = reason,
+                OccurredAt = timeProvider.GetUtcNow().UtcDateTime,
+                CorrelationId = message.CorrelationId
             },
             context.CancellationToken);
 

@@ -356,7 +356,8 @@ public sealed class EmailReceivedConsumerTests : IDisposable
 
     /// <summary>
     /// Проверяет, что событие <see cref="AutoReplyRequired"/> опубликовано ровно один раз
-    /// с ожидаемыми идентификатором письма, получателем и причиной.
+    /// с ожидаемыми идентификатором письма, получателем, причиной, временем создания
+    /// и идентификатором корреляции (по умолчанию совпадает с идентификатором письма).
     /// </summary>
     /// <param name="messageId">Идентификатор исходного письма.</param>
     /// <param name="recipientEmail">Адрес получателя автоответа.</param>
@@ -367,7 +368,9 @@ public sealed class EmailReceivedConsumerTests : IDisposable
                 It.Is<AutoReplyRequired>(autoReply =>
                     autoReply.MessageId == messageId
                     && autoReply.RecipientEmail == recipientEmail
-                    && autoReply.Reason == reason),
+                    && autoReply.Reason == reason
+                    && autoReply.OccurredAt == UtcNow
+                    && autoReply.CorrelationId == messageId.ToString()),
                 It.IsAny<CancellationToken>()),
             Times.Once);
 

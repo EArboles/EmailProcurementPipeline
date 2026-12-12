@@ -2,9 +2,9 @@ name: .NET CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "release/**" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "release/**" ]
 
 jobs:
   unit-tests:
@@ -101,3 +101,26 @@ jobs:
         name: coverage-integration
         path: TestResults/integration/**/*.cobertura.xml
         if-no-files-found: warn
+
+  docker-build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: procurement/ingestion-worker
+            project: Ingestion.Worker
+          - image: procurement/storage-worker
+            project: Storage.Worker
+          - image: procurement/reporting-worker
+            project: Reporting.Worker
+          - image: procurement/api
+            project: Procurement.Api
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # Проверка, что Dockerfile каждого сервиса собирается на чистом раннере.
+    - name: Build ${{ matrix.image }} image
+      run: docker build -f "src/${{ matrix.project }}/Dockerfile" -t "${{ matrix.image }}:ci" .

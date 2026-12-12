@@ -130,7 +130,7 @@ public class DigestService(
         List<ProcurementEntity> procurements,
         CancellationToken cancellationToken)
     {
-        Guid[] procurementIds = procurements.Select(procurement => procurement.Id).ToArray();
+        Guid[] procurementIds = [.. procurements.Select(procurement => procurement.Id)];
 
         var attachments = await dbContext.Attachments
             .AsNoTracking()
@@ -149,13 +149,12 @@ public class DigestService(
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Count());
 
-        return procurements
+        return [.. procurements
             .Select((procurement, index) => new DigestRow(
                 index + 1,
                 procurement.Number,
                 ResolveTypeDisplayName(procurement.Type),
-                proposalCounts.TryGetValue(procurement.Id, out int count) ? count : 0))
-            .ToList();
+                proposalCounts.TryGetValue(procurement.Id, out int count) ? count : 0))];
     }
 
     /// <summary>

@@ -10,6 +10,13 @@ services:
       - "15432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Готовность принимать подключения (а не просто запущенный процесс).
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   rabbitmq:
@@ -23,8 +30,95 @@ services:
       - "15672:15672"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      # rabbitmq-diagnostics есть в образе; ping отвечает только у готового узла.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  ingestion-worker:
+    build:
+      context: .
+      dockerfile: src/Ingestion.Worker/Dockerfile
+    container_name: procurement-ingestion-worker
+    environment:
+      # Внутри Docker-сети брокер доступен по имени сервиса, а не по localhost.
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  storage-worker:
+    build:
+      context: .
+      dockerfile: src/Storage.Worker/Dockerfile
+    container_name: procurement-storage-worker
+    environment:
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD}
+      # Корневой путь файлового хранилища внутри контейнера (общий volume).
+      Storage__RootPath: /data
+    volumes:
+      - procurement_files:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  reporting-worker:
+    build:
+      context: .
+      dockerfile: src/Reporting.Worker/Dockerfile
+    container_name: procurement-reporting-worker
+    environment:
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD}
+      # Тот же volume, что у Storage.Worker: отчёты пишутся в папки закупок.
+      Reporting__RootPath: /data
+    volumes:
+      - procurement_files:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  procurement-api:
+    build:
+      context: .
+      dockerfile: src/Procurement.Api/Dockerfile
+    container_name: procurement-api
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      # Development включает Swagger UI (Program.cs регистрирует его только в этой среде).
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD}
+    ports:
+      - "5000:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pgdata:
   rabbitmq_data:
+  procurement_files:

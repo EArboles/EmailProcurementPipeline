@@ -1,8 +1,8 @@
 # EmailProcurementPipeline
 
-Отказоустойчивая система автоматической обработки входящей почты для отдела закупок: классификация писем, извлечение данных из PDF, ведение закупок в БД, маршрутизация, генерация итоговых отчётов и ежедневных дайджестов.
+Отказоустойчивая система автоматической обработки входящей почты для отдела закупок: классификация писем, извлечение данных из PDF, ведение закупок в БД, маршрутизация, генерация итоговых отчётов и ежедневных дайджестов, REST API, просмотр DLQ и контейнеризация.
 
-> **Статус:** v0.3.0. Реализованы все ключевые бизнес-процессы, REST API, ежедневный дайджест, полная маршрутизация писем и нагрузочные тесты (141 тест, включая интеграционные на Testcontainers).
+> **Статус:** v0.4.0. Реализованы все ключевые бизнес-процессы, REST API с фильтрацией, приём писем через API, ежедневный дайджест, полная маршрутизация писем, нагрузочные тесты и контейнеризация (163 теста, включая интеграционные на Testcontainers).
 
 ---
 
@@ -20,10 +20,10 @@
 - **Фреймворки:** MassTransit (RabbitMQ), Quartz.NET, ASP.NET Core Web API, Worker Service
 - **БД:** PostgreSQL (EF Core 8, единый `ProcurementDbContext`)
 - **Файловое хранилище:** локальная ФС (эмуляция S3/SharePoint)
-- **Библиотеки:** PdfPig (парсинг PDF), QuestPDF (генерация PDF), Serilog (логирование)
+- **Библиотеки:** PdfPig (парсинг PDF), QuestPDF (генерация PDF), Serilog (логирование), Swashbuckle (Swagger)
 - **Инфраструктура:** Docker, Docker Compose
 - **Тестирование:** xUnit, Moq, EF Core InMemory, Testcontainers (PostgreSQL), FakeTimeProvider
-- **CI/CD:** GitHub Actions (разделение на unit и integration jobs)
+- **CI/CD:** GitHub Actions (unit, integration, docker-build jobs)
 
 ---
 
@@ -32,6 +32,8 @@
 Событийно-ориентированная архитектура (EDA) на базе RabbitMQ.
 
 ```
+[API: POST /api/emails] ──┐
+                          ▼
 Ingestion.Worker ──► [email.received] ──► Storage.Worker
                                               │
                                               ├──► PostgreSQL (единая БД)
@@ -41,7 +43,7 @@ Ingestion.Worker ──► [email.received] ──► Storage.Worker
 Reporting.Worker (Quartz.NET) ──► проверяет БД на закупки с истёкшим сроком ──► генерирует report.pdf
                                ──► раз в день формирует дайджест ──► [DigestReady] ──► EmulatorMailSender
 
-Procurement.Api (ASP.NET Core) ──► Swagger, health, просмотр закупок, отчётов, триггер дайджеста
+Procurement.Api (ASP.NET Core) ──► Swagger, health, письма, закупки, контрагенты, отчёты, дайджест, DLQ
 ```
 
 Ключевые принципы:
@@ -52,6 +54,7 @@ Procurement.Api (ASP.NET Core) ──► Swagger, health, просмотр за�
 - **Маршрутизация** — обработанные письма перемещаются в папки «Обработано (Домашний домен/Контрагенты)», «Прочее», «Ошибки».
 - **Единая модель данных** — все сущности (письма, закупки, вложения, отчёты) в проекте `Procurement.Data`.
 - **Симуляция времени** — `TimeProvider` позволяет прогонять сценарии за несколько виртуальных дней (нагрузочные тесты).
+- **Контейнеризация** — все сервисы запускаются одной командой `docker compose up -d`.
 
 Полное описание — в [docs/technical-spec.md](docs/technical-spec.md).
 
@@ -59,11 +62,28 @@ Procurement.Api (ASP.NET Core) ──► Swagger, health, просмотр за�
 
 ## Как запустить
 
+### Вариант 1: Docker Compose (рекомендуется)
+
+```bash
+# 1. Скопировать шаблон переменных окружения и задать пароли
+cp .env.example .env
+
+# 2. Поднять всю систему (PostgreSQL, RabbitMQ, все воркеры и API)
+docker compose up -d --build
+
+# Swagger: http://localhost:5000/swagger
+# RabbitMQ Management: http://localhost:15672
+```
+
+> Миграции БД применяются автоматически при старте `Storage.Worker`.
+
+### Вариант 2: Локальный запуск
+
 ```bash
 # 1. Поднять инфраструктуру (PostgreSQL + RabbitMQ)
-docker compose up -d
+docker compose up -d postgres rabbitmq
 
-# 2. Применить миграции БД (единый контекст в Procurement.Data)
+# 2. Применить миграции БД
 dotnet ef database update --project src/Procurement.Data --startup-project src/Storage.Worker
 
 # 3. Запустить воркеры и API (в разных терминалах)
@@ -75,6 +95,37 @@ dotnet run --project src/Procurement.Api    # REST API + Swagger
 
 > **Swagger:** `http://localhost:5176/swagger` (в Development).
 > **Проверка отчёта:** создайте закупку с истёкшим `Deadline` (или обновите в БД), и `Reporting.Worker` сгенерирует `report.pdf` в папке закупки.
+
+---
+
+## API
+
+### Письма (`EmailsController`)
+- `POST /api/emails` — приём JSON-письма (публикация в RabbitMQ).
+- `GET /api/emails?status=Failed` — список писем с фильтром по статусу.
+
+### Закупки (`ProcurementsController`)
+- `GET /api/procurements` — список с фильтрами (`status`, `from`, `to`, `responsible`).
+- `GET /api/procurements/{number}` — детали (включая контрагентов и количество вложений).
+- `GET /api/procurements/{number}/attachments` — вложения закупки.
+- `GET /api/procurements/{number}/report` — метаданные отчёта.
+
+### Контрагенты (`ContractorsController`)
+- `GET /api/contractors` — домены с количеством закупок.
+- `GET /api/contractors/{domain}/procurements` — закупки контрагента.
+
+### Отчёты (`ReportsController`)
+- `GET /api/reports` — список с фильтрами (`procurementNumber`, `from`, `to`).
+
+### Дайджест (`DigestController`)
+- `POST /api/digest/trigger` — ручной запуск (тело: `{ "date": "yyyy-MM-dd" }`).
+
+### DLQ (`DlqController`)
+- `GET /api/dlq` — список сообщений с фильтрами (`queueName`, `from`, `to`).
+- `POST /api/dlq/{messageId}/requeue` — вернуть сообщение в обработку.
+
+### Служебные
+- `GET /health` — health-check (проверка БД).
 
 ---
 
@@ -90,18 +141,19 @@ dotnet run --project src/Procurement.Api    # REST API + Swagger
 │   ├── Ingestion.Worker/          # эмулятор почты, публикация событий
 │   ├── Storage.Worker/            # классификация, парсинг PDF, маршрутизация, БД
 │   ├── Reporting.Worker/          # Quartz Jobs (отчёты, дайджест), генерация PDF
-│   └── Procurement.Api/           # REST API (Swagger, health, закупки, отчёты)
+│   └── Procurement.Api/           # REST API (Swagger, health, письма, закупки, отчёты, DLQ)
 ├── tests/
 │   ├── Procurement.Shared.Tests/  # контракты событий
 │   ├── Procurement.Data.Tests/    # модель EF Core (unit + integration)
 │   ├── Ingestion.Worker.Tests/    # EmulatorMailSource, Worker
 │   ├── Storage.Worker.Tests/      # консьюмеры, PDF-парсер, файловое хранилище, маршрутизация
 │   ├── Reporting.Worker.Tests/    # Jobs, дайджест (unit + integration)
-│   ├── Procurement.Api.Tests/     # API endpoints (integration)
+│   ├── Procurement.Api.Tests/     # API endpoints (integration, в т.ч. PostgreSQL)
 │   ├── LoadTests/                 # нагрузочные тесты (500 писем + 200 реалистичных)
 │   └── Procurement.Testing/       # общие хелперы (PdfTestHelper, Testcontainers)
-├── .github/workflows/dotnet.yml   # CI (unit + integration jobs)
+├── .github/workflows/dotnet.yml   # CI (unit, integration, docker-build jobs)
 ├── docker-compose.yml
+├── .env.example
 ├── .editorconfig
 ├── AGENTS.md
 ├── README.md
@@ -124,7 +176,7 @@ dotnet run --project src/Procurement.Api    # REST API + Swagger
 - [x] CI/CD (GitHub Actions, unit + integration jobs).
 - [x] Вынос `NumberSources` и `FallbackOnNoMatch` в конфигурацию.
 
-### v0.3.0 (✅ текущий релиз)
+### v0.3.0 (✅ завершён)
 - [x] Маршрутизация обработанных писем (§3.3.4).
 - [x] Классификация `Other` для писем без вложений (§7.3).
 - [x] Вынос имён папок в конфигурацию (`MailSettings`).
@@ -133,10 +185,16 @@ dotnet run --project src/Procurement.Api    # REST API + Swagger
 - [x] Реалистичный нагрузочный тест (200 писем, 10 закупок, 126 писем/с).
 - [x] 141 тест (unit + integration).
 
-### v0.4.0 (планируется)
-- [ ] Расширение схемы событий (§5.2).
-- [ ] Контейнеризация всех сервисов.
-- [ ] Эндпоинт просмотра DLQ в API (§10).
+### v0.4.0 (✅ текущий релиз)
+- [x] Контейнеризация всех сервисов (`docker compose up -d`).
+- [x] Расширение API: фильтрация, вложенные ресурсы (без пагинации).
+- [x] Swagger-атрибуты (теги, описания, коды ответов).
+- [x] Эндпоинт просмотра DLQ + возврат сообщений в обработку (`requeue`).
+- [x] Приём писем через API (`POST /api/emails`) и просмотр писем (`GET /api/emails`).
+- [x] Расширение схемы событий (`OccurredAt`/`CorrelationId`).
+- [x] PostgreSQL-тесты для API (Testcontainers).
+- [x] CI: триггер на `release/**` + сборка Docker-образов.
+- [x] 163 теста (unit + integration).
 
 **Out of scope:** реальный коннектор Exchange/Outlook, S3/SharePoint, UI, реальный SMTP-коннектор (рассылка остаётся заглушкой).
 

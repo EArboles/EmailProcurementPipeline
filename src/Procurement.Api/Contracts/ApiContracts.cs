@@ -61,6 +61,9 @@ public sealed record ProcurementDetailsDto
 
     /// <summary>Уникальные контрагенты, подавшие предложения.</summary>
     public List<ContractorDto> Contractors { get; init; } = [];
+
+    /// <summary>Общее количество вложений закупки (включая документацию объявления).</summary>
+    public int AttachmentCount { get; init; }
 }
 
 /// <summary>
@@ -103,4 +106,100 @@ public sealed record DigestTriggerResponse
 
     /// <summary>Время запроса (UTC).</summary>
     public DateTime RequestedAt { get; init; }
+
+    /// <summary>Запрошенная дата дайджеста (если указана в теле запроса).</summary>
+    public DateOnly? Date { get; init; }
+}
+
+/// <summary>
+/// Тело запроса ручного запуска дайджеста (<c>POST /api/digest/trigger</c>).
+/// </summary>
+public sealed record DigestTriggerRequest
+{
+    /// <summary>
+    /// Дата дайджеста. Если не указана, Reporting.Worker формирует дайджест за текущий день.
+    /// </summary>
+    public DateOnly? Date { get; init; }
+}
+
+/// <summary>
+/// Вложение закупки (<c>GET /api/procurements/{number}/attachments</c>).
+/// </summary>
+public sealed record AttachmentDto
+{
+    /// <summary>Идентификатор записи вложения.</summary>
+    public Guid Id { get; init; }
+
+    /// <summary>Идентификатор письма, к которому относится вложение.</summary>
+    public Guid MessageId { get; init; }
+
+    /// <summary>Домен контрагента; для документации объявления — <c>null</c>.</summary>
+    public string? Contractor { get; init; }
+
+    /// <summary>Имя сохранённого файла.</summary>
+    public string FileName { get; init; } = string.Empty;
+
+    /// <summary>Путь к файлу в файловом хранилище.</summary>
+    public string StoragePath { get; init; } = string.Empty;
+
+    /// <summary>Дата и время сохранения файла (UTC).</summary>
+    public DateTime SavedAt { get; init; }
+}
+
+/// <summary>
+/// Контрагент с количеством закупок (<c>GET /api/contractors</c>).
+/// </summary>
+public sealed record ContractorSummaryDto
+{
+    /// <summary>Домен контрагента (часть адреса отправителя после «@»).</summary>
+    public string Domain { get; init; } = string.Empty;
+
+    /// <summary>Количество закупок, по которым контрагент подавал предложения.</summary>
+    public int ProcurementCount { get; init; }
+}
+
+/// <summary>
+/// Сообщение из Dead Letter Queue (<c>GET /api/dlq</c>).
+/// </summary>
+public sealed record DlqMessageDto
+{
+    /// <summary>Идентификатор сообщения (поле <c>messageId</c> конверта MassTransit).</summary>
+    public string MessageId { get; init; } = string.Empty;
+
+    /// <summary>Имя DLQ-очереди, в которой находится сообщение.</summary>
+    public string QueueName { get; init; } = string.Empty;
+
+    /// <summary>Тип сообщения (URN из конверта MassTransit).</summary>
+    public string? MessageType { get; init; }
+
+    /// <summary>Причина попадания сообщения в DLQ (если сохранена в заголовках).</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>Время отправки сообщения (UTC).</summary>
+    public DateTime? SentTime { get; init; }
+
+    /// <summary>Количество доставок сообщения (если доступно).</summary>
+    public int? DeliveryCount { get; init; }
+
+    /// <summary>Исходный JSON-конверт сообщения.</summary>
+    public string Payload { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Результат возврата сообщения из DLQ в обработку
+/// (<c>POST /api/dlq/{messageId}/requeue</c>).
+/// </summary>
+public sealed record DlqRequeueResponse
+{
+    /// <summary>Идентификатор возвращённого сообщения.</summary>
+    public string MessageId { get; init; } = string.Empty;
+
+    /// <summary>DLQ-очередь, из которой сообщение было извлечено.</summary>
+    public string SourceQueue { get; init; } = string.Empty;
+
+    /// <summary>Exchange, в который сообщение опубликовано для повторной обработки.</summary>
+    public string TargetExchange { get; init; } = string.Empty;
+
+    /// <summary>Время возврата сообщения (UTC).</summary>
+    public DateTime RequeuedAt { get; init; }
 }

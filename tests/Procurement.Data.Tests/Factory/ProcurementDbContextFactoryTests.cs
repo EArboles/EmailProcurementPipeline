@@ -1,7 +1,5 @@
-using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using Xunit;
 
 namespace Procurement.Data.Tests.Factory;
 
@@ -29,7 +27,7 @@ public sealed class ProcurementDbContextFactoryTests
 
         try
         {
-            var factory = new ProcurementDbContextFactory();
+            ProcurementDbContextFactory factory = new ProcurementDbContextFactory();
 
             // Act
             using ProcurementDbContext dbContext = factory.CreateDbContext(Array.Empty<string>());
@@ -54,7 +52,7 @@ public sealed class ProcurementDbContextFactoryTests
         // Arrange: гарантируем, что переменная окружения не задана
         Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", null);
 
-        var factory = new ProcurementDbContextFactory();
+        ProcurementDbContextFactory factory = new ProcurementDbContextFactory();
 
         // Act & Assert
         Assert.Throws<InvalidOperationException>(() => factory.CreateDbContext(Array.Empty<string>()));

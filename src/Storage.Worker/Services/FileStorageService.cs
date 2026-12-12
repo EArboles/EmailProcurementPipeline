@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
-
 using Storage.Worker.Configuration;
 
 namespace Storage.Worker.Services;

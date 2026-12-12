@@ -150,13 +150,12 @@ public partial class ProcurementReportJob(
             .Select(attachment => new { attachment.Contractor, attachment.SavedAt })
             .ToListAsync(cancellationToken);
 
-        List<ContractorProposal> proposals = attachments
+        List<ContractorProposal> proposals = [.. attachments
             .Where(attachment => !string.IsNullOrWhiteSpace(attachment.Contractor))
             .GroupBy(attachment => attachment.Contractor!.Trim(), StringComparer.OrdinalIgnoreCase)
             .Select(group => new ContractorProposal(group.Key, group.Min(item => item.SavedAt)))
             .OrderBy(proposal => proposal.SubmittedAt)
-            .ThenBy(proposal => proposal.Contractor, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(proposal => proposal.Contractor, StringComparer.OrdinalIgnoreCase)];
 
         // Папка закупки: {RootPath}/{Год}/{Номер}/ (ТЗ §3.3.1). Год берётся из номера закупки,
         // а если его нет — из текущего времени поставщика времени.
