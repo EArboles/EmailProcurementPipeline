@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Procurement.Api.Contracts;
+using Procurement.Api.Services;
 using Procurement.Data;
 using Procurement.Data.Entities;
 
@@ -28,6 +30,24 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
 
     /// <summary>Имя контрагента, подавшего предложение по первой закупке.</summary>
     public const string ContractorName = "ООО Ромашка";
+
+    /// <summary>Имя контрагента, подавшего предложение по закупке-переторжке.</summary>
+    public const string SecondContractorName = "ООО Лютик";
+
+    /// <summary>Имя тестовой DLQ-очереди.</summary>
+    public const string DlqQueueName = "email-received_error";
+
+    /// <summary>Идентификатор первого тестового сообщения DLQ.</summary>
+    public static readonly Guid DlqMessageId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+
+    /// <summary>Идентификатор второго тестового сообщения DLQ.</summary>
+    public static readonly Guid SecondDlqMessageId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
+    /// <summary>Идентификатор сообщения, которого нет в DLQ (для проверки 404).</summary>
+    public static readonly Guid UnknownDlqMessageId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+
+    /// <summary>Фейковый клиент DLQ, подменяющий RabbitMQ Management API в тестах.</summary>
+    public FakeDlqClient DlqClient { get; } = CreateDlqClient();
 
     /// <summary>Уникальное имя InMemory-базы данных теста.</summary>
     private readonly string _databaseName = $"ProcurementApiTests_{Guid.NewGuid():N}";
@@ -54,7 +74,44 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<ProcurementDbContext>();
 
             services.AddDbContext<ProcurementDbContext>(options => options.UseInMemoryDatabase(_databaseName));
+
+            // DLQ-клиент подменяется фейком: интеграционные тесты не обращаются к RabbitMQ Management API.
+            services.RemoveAll<IDlqClient>();
+            services.AddSingleton<IDlqClient>(DlqClient);
         });
+    }
+
+    /// <summary>
+    /// Создаёт фейковый DLQ-клиент с двумя тестовыми сообщениями.
+    /// </summary>
+    /// <returns>Фейковый клиент DLQ.</returns>
+    private static FakeDlqClient CreateDlqClient()
+    {
+        FakeDlqClient client = new();
+
+        client.Add(new DlqMessageDto
+        {
+            MessageId = DlqMessageId.ToString(),
+            QueueName = DlqQueueName,
+            MessageType = "urn:message:Procurement.Shared.Messages:EmailReceived",
+            Reason = "PDF-документ недействителен",
+            SentTime = DateTime.UtcNow.AddHours(-1),
+            DeliveryCount = 3,
+            Payload = "{\"messageId\":\"" + DlqMessageId + "\"}"
+        });
+
+        client.Add(new DlqMessageDto
+        {
+            MessageId = SecondDlqMessageId.ToString(),
+            QueueName = "procurement-announced_error",
+            MessageType = "urn:message:Procurement.Shared.Messages:ProcurementAnnounced",
+            Reason = "Ошибка сохранения",
+            SentTime = DateTime.UtcNow.AddHours(-3),
+            DeliveryCount = 5,
+            Payload = "{\"messageId\":\"" + SecondDlqMessageId + "\"}"
+        });
+
+        return client;
     }
 
     /// <summary>
@@ -138,6 +195,15 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
                     FileName = "proposal.pdf",
                     StoragePath = $@"2024\{ProcurementNumber}\{ContractorName}\proposal.pdf",
                     SavedAt = DateTime.UtcNow.AddDays(-5)
+                },
+                new AttachmentEntity
+                {
+                    MessageId = Guid.NewGuid(),
+                    ProcurementId = rebooking.Id,
+                    Contractor = SecondContractorName,
+                    FileName = "rebooking-proposal.pdf",
+                    StoragePath = $@"2024\{RebookingNumber}\{SecondContractorName}\rebooking-proposal.pdf",
+                    SavedAt = DateTime.UtcNow.AddHours(-4)
                 });
 
             dbContext.SaveChanges();

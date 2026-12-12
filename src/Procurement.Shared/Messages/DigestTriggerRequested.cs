@@ -21,4 +21,9 @@ public record DigestTriggerRequested
     /// Кто инициировал запуск (опционально): например, <c>api</c> или логин оператора.
     /// </summary>
     public string? RequestedBy { get; init; }
+
+    /// <summary>
+    /// Запрошенная дата дайджеста. Если не указана, формируется дайджест за текущий день.
+    /// </summary>
+    public DateOnly? Date { get; init; }
 }

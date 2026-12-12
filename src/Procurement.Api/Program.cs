@@ -1,11 +1,10 @@
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
-using Procurement.Api.Contracts;
+using Procurement.Api.Configuration;
+using Procurement.Api.Services;
 using Procurement.Data;
-using Procurement.Data.Entities;
 using Procurement.Shared.Configuration;
-using Procurement.Shared.Messages;
 using Serilog;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -17,8 +16,12 @@ builder.Services.AddSerilog(lc => lc
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}")
 );
 
-// Swagger/OpenAPI (ТЗ §2, §10): XML-комментарии на русском включаются в описание.
+// MVC-контроллеры: эндпоинты сгруппированы по ресурсам (закупки, контрагенты, отчёты, дайджест, DLQ).
+builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+
+// Swagger/OpenAPI (ТЗ §2, §10): XML-комментарии на русском включаются в описание,
+// аннотации [Tags]/[SwaggerOperation] — в группировку и описание операций.
 builder.Services.AddSwaggerGen(options =>
 {
     options.SwaggerDoc("v1", new OpenApiInfo
@@ -27,6 +30,8 @@ builder.Services.AddSwaggerGen(options =>
         Version = "v1",
         Description = "API системы автоматической обработки почты отдела закупок."
     });
+
+    options.EnableAnnotations();
 
     string xmlPath = Path.Combine(AppContext.BaseDirectory, $"{typeof(Program).Assembly.GetName().Name}.xml");
 
@@ -42,6 +47,12 @@ builder.Services.AddDbContext<ProcurementDbContext>(options => options.UseNpgsql
 
 // Health-check: проверка доступности БД (AddDbContextCheck вызывает CanConnectAsync).
 builder.Services.AddHealthChecks().AddDbContextCheck<ProcurementDbContext>("database");
+
+// Просмотр DLQ и возврат сообщений в обработку (ТЗ §4.2, §10): доступ к RabbitMQ Management API.
+// Клиент вынесен за интерфейс IDlqClient, чтобы интеграционные тесты могли подменить его без брокера.
+builder.Services.Configure<DlqSettings>(builder.Configuration.GetSection("Dlq"));
+builder.Services.AddHttpClient();
+builder.Services.AddScoped<IDlqClient, RabbitMqManagementClient>();
 
 // Шина сообщений (ТЗ §10): публикация DigestTriggerRequested для Reporting.Worker.
 // In-memory транспорт включается только когда RabbitMq:Host пуст (интеграционные тесты API);
@@ -87,126 +98,8 @@ if (app.Environment.IsDevelopment())
 // Health-check (ТЗ §10).
 app.MapHealthChecks("/health");
 
-// Список закупок (ТЗ §10).
-app.MapGet("/api/procurements",
-        async (ProcurementDbContext dbContext, CancellationToken cancellationToken) =>
-        {
-            List<ProcurementListItemDto> procurements = await dbContext.Procurements
-                .AsNoTracking()
-                .OrderByDescending(procurement => procurement.CreatedAt)
-                .Select(procurement => new ProcurementListItemDto
-                {
-                    Id = procurement.Id,
-                    Number = procurement.Number,
-                    Type = procurement.Type,
-                    Responsible = procurement.Responsible,
-                    Deadline = procurement.Deadline,
-                    State = procurement.State,
-                    CreatedAt = procurement.CreatedAt,
-                    UpdatedAt = procurement.UpdatedAt
-                })
-                .ToListAsync(cancellationToken);
-
-            return Results.Ok(procurements);
-        })
-    .WithName("GetProcurements")
-    .WithSummary("Список закупок")
-    .WithOpenApi();
-
-// Детали закупки по номеру (ТЗ §10). Номер может содержать кириллицу и дефисы,
-// поэтому сравнивается как строка маршрута без дополнительной нормализации.
-app.MapGet("/api/procurements/{number}",
-        async (string number, ProcurementDbContext dbContext, CancellationToken cancellationToken) =>
-        {
-            ProcurementEntity? procurement = await dbContext.Procurements
-                .AsNoTracking()
-                .FirstOrDefaultAsync(entity => entity.Number == number, cancellationToken);
-
-            if (procurement is null)
-                return Results.NotFound();
-
-            // Уникальные контрагенты: вложения объявления (Contractor == null) не учитываются.
-            var attachments = await dbContext.Attachments
-                .AsNoTracking()
-                .Where(attachment => attachment.ProcurementId == procurement.Id && attachment.Contractor != null)
-                .Select(attachment => new { attachment.Contractor, attachment.SavedAt })
-                .ToListAsync(cancellationToken);
-
-            List<ContractorDto> contractors = attachments
-                .Where(attachment => !string.IsNullOrWhiteSpace(attachment.Contractor))
-                .GroupBy(attachment => attachment.Contractor!.Trim(), StringComparer.OrdinalIgnoreCase)
-                .Select(group => new ContractorDto
-                {
-                    Name = group.Key,
-                    FirstSubmittedAt = group.Min(attachment => attachment.SavedAt)
-                })
-                .OrderBy(contractor => contractor.FirstSubmittedAt)
-                .ThenBy(contractor => contractor.Name, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            return Results.Ok(new ProcurementDetailsDto
-            {
-                Id = procurement.Id,
-                Number = procurement.Number,
-                Type = procurement.Type,
-                Responsible = procurement.Responsible,
-                Deadline = procurement.Deadline,
-                State = procurement.State,
-                CreatedAt = procurement.CreatedAt,
-                UpdatedAt = procurement.UpdatedAt,
-                Contractors = contractors
-            });
-        })
-    .WithName("GetProcurementByNumber")
-    .WithSummary("Детали закупки по номеру")
-    .WithOpenApi();
-
-// Список сформированных отчётов (ТЗ §10).
-app.MapGet("/api/reports",
-        async (ProcurementDbContext dbContext, CancellationToken cancellationToken) =>
-        {
-            List<ReportDto> reports = await dbContext.Reports
-                .AsNoTracking()
-                .OrderByDescending(report => report.GeneratedAt)
-                .Select(report => new ReportDto
-                {
-                    Id = report.Id,
-                    ProcurementNumber = report.ProcurementNumber,
-                    ReportPath = report.ReportPath,
-                    GeneratedAt = report.GeneratedAt
-                })
-                .ToListAsync(cancellationToken);
-
-            return Results.Ok(reports);
-        })
-    .WithName("GetReports")
-    .WithSummary("Список отчётов")
-    .WithOpenApi();
-
-// Ручной запуск ежедневного дайджеста (ТЗ §10): команда публикуется в шину,
-// формирование выполняет Reporting.Worker, поэтому ответ — 202 Accepted.
-app.MapPost("/api/digest/trigger",
-        async (IPublishEndpoint publishEndpoint, CancellationToken cancellationToken) =>
-        {
-            string correlationId = Guid.NewGuid().ToString();
-            DateTime requestedAt = DateTime.UtcNow;
-
-            await publishEndpoint.Publish(new DigestTriggerRequested
-            {
-                RequestedAt = requestedAt,
-                CorrelationId = correlationId,
-                RequestedBy = "api"
-            }, cancellationToken);
-
-            return Results.Accepted(value: new DigestTriggerResponse
-            {
-                CorrelationId = correlationId,
-                RequestedAt = requestedAt
-            });
-        })
-    .WithName("TriggerDigest")
-    .WithSummary("Ручной запуск ежедневного дайджеста")
-    .WithOpenApi();
+// Все эндпоинты API описаны MVC-контроллерами (см. папку Controllers).
+app.MapControllers();
 
 app.Run();
 
