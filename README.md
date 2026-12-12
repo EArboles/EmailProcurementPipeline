@@ -60,20 +60,38 @@ Procurement.Api (ASP.NET Core) ──► Swagger, health, просмотр за�
 ## Как запустить
 
 ```bash
-# 1. Поднять инфраструктуру (PostgreSQL + RabbitMQ)
+# 1. Создать .env по шаблону и задать свои пароли
+cp .env.example .env
+
+# 2. Поднять всю систему (PostgreSQL, RabbitMQ и все сервисы)
 docker compose up -d
+```
 
-# 2. Применить миграции БД (единый контекст в Procurement.Data)
-dotnet ef database update --project src/Procurement.Data --startup-project src/Storage.Worker
+Compose поднимает:
+- `postgres` — БД (`localhost:15432`);
+- `rabbitmq` — брокер (`localhost:5672`, UI `http://localhost:15672`);
+- `ingestion-worker`, `storage-worker`, `reporting-worker` — воркеры;
+- `procurement-api` — REST API на `http://localhost:5000` (Swagger: `http://localhost:5000/swagger`).
 
-# 3. Запустить воркеры и API (в разных терминалах)
+> Внутри Docker-сети сервисы обращаются к БД и RabbitMQ по именам сервисов (`postgres`, `rabbitmq`);
+> строки подключения и учётные данные переопределяются переменными окружения в `docker-compose.yml`.
+> Миграции EF Core применяет `Storage.Worker` при старте (с 3 повторами), отдельный шаг не нужен.
+> Файлы (вложения, отчёты) сохраняются в общем volume `procurement_files`, внутри контейнеров — `/data`.
+
+Локальный запуск без Docker (для отладки):
+
+```bash
+# 1. Поднять только инфраструктуру
+docker compose up -d postgres rabbitmq
+
+# 2. Запустить сервисы в разных терминалах
 dotnet run --project src/Ingestion.Worker   # отправляет тестовые письма (эмулятор)
 dotnet run --project src/Storage.Worker     # обрабатывает письма
 dotnet run --project src/Reporting.Worker   # генерирует отчёты и дайджесты (Quartz)
 dotnet run --project src/Procurement.Api    # REST API + Swagger
 ```
 
-> **Swagger:** `http://localhost:5176/swagger` (в Development).
+> **Swagger при локальном запуске:** `http://localhost:5176/swagger` (в Development).
 > **Проверка отчёта:** создайте закупку с истёкшим `Deadline` (или обновите в БД), и `Reporting.Worker` сгенерирует `report.pdf` в папке закупки.
 
 ---
