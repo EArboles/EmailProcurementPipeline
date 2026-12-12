@@ -85,9 +85,11 @@ public sealed class ContractorsController(ProcurementDbContext dbContext) : Cont
 
         List<Guid> procurementIds = await dbContext.Attachments
             .AsNoTracking()
+            // Сравнение через ToLower() транслируется EF Core в SQL lower(...) и выполняется в PostgreSQL.
+            // StringComparison/string.Equals с StringComparison НЕ транслируются: на реальной СУБД запрос падал бы.
             .Where(attachment => attachment.Contractor != null
                                  && attachment.ProcurementId != null
-                                 && attachment.Contractor.Equals(normalizedDomain, StringComparison.CurrentCultureIgnoreCase))
+                                 && attachment.Contractor.ToLower() == normalizedDomain)
             .Select(attachment => attachment.ProcurementId!.Value)
             .Distinct()
             .ToListAsync(cancellationToken);

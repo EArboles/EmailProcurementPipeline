@@ -137,10 +137,6 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             .Setup(endpoint => endpoint.Publish(It.IsAny<AutoReplyRequired>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
-        _publishEndpointMock
-            .Setup(endpoint => endpoint.Publish(It.IsAny<ProcurementAnnounced>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-
         _mailRouterMock
             .Setup(router => router.MoveToFolderAsync(
                 It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -245,14 +241,10 @@ public sealed class EmailReceivedConsumerRoutingTests : IDisposable
             Times.Never);
 
     /// <summary>
-    /// Проверяет, что события закупки и автоответа не публиковались.
+    /// Проверяет, что событие автоответа не публиковалось.
     /// </summary>
     private void VerifyEventsNeverPublished()
     {
-        _publishEndpointMock.Verify(
-            endpoint => endpoint.Publish(It.IsAny<ProcurementAnnounced>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-
         _publishEndpointMock.Verify(
             endpoint => endpoint.Publish(It.IsAny<AutoReplyRequired>(), It.IsAny<CancellationToken>()),
             Times.Never);

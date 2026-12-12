@@ -46,6 +46,12 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
     /// <summary>Идентификатор сообщения, которого нет в DLQ (для проверки 404).</summary>
     public static readonly Guid UnknownDlqMessageId = Guid.Parse("33333333-3333-3333-3333-333333333333");
 
+    /// <summary>Идентификатор тестового письма со статусом <c>Failed</c>.</summary>
+    public static readonly Guid FailedEmailMessageId = Guid.Parse("44444444-4444-4444-4444-444444444444");
+
+    /// <summary>Идентификатор тестового успешно обработанного письма.</summary>
+    public static readonly Guid ProcessedEmailMessageId = Guid.Parse("55555555-5555-5555-5555-555555555555");
+
     /// <summary>Фейковый клиент DLQ, подменяющий RabbitMQ Management API в тестах.</summary>
     public FakeDlqClient DlqClient { get; } = CreateDlqClient();
 
@@ -103,8 +109,8 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
         client.Add(new DlqMessageDto
         {
             MessageId = SecondDlqMessageId.ToString(),
-            QueueName = "procurement-announced_error",
-            MessageType = "urn:message:Procurement.Shared.Messages:ProcurementAnnounced",
+            QueueName = "auto-reply-required_error",
+            MessageType = "urn:message:Procurement.Shared.Messages:AutoReplyRequired",
             Reason = "Ошибка сохранения",
             SentTime = DateTime.UtcNow.AddHours(-3),
             DeliveryCount = 5,
@@ -176,6 +182,29 @@ public sealed class ApiWebApplicationFactory : WebApplicationFactory<Program>
                 ReportPath = $@"2024\{ProcurementNumber}\report.pdf",
                 GeneratedAt = DateTime.UtcNow.AddHours(-2)
             });
+
+            // Письма для проверки GET /api/emails?status=Failed (ТЗ §10).
+            dbContext.Emails.AddRange(
+                new EmailEntity
+                {
+                    MessageId = FailedEmailMessageId,
+                    FromAddress = "contractor@unknown-domain.local",
+                    Subject = "Отклик по неизвестной закупке",
+                    Status = EmailStatus.Failed,
+                    Classification = EmailClassification.Error,
+                    ReceivedAt = DateTime.UtcNow.AddHours(-6),
+                    ProcessedAt = DateTime.UtcNow.AddHours(-6)
+                },
+                new EmailEntity
+                {
+                    MessageId = ProcessedEmailMessageId,
+                    FromAddress = "contractor@romashka.local",
+                    Subject = "Коммерческое предложение",
+                    Status = EmailStatus.Processed,
+                    Classification = EmailClassification.Proposal,
+                    ReceivedAt = DateTime.UtcNow.AddHours(-4),
+                    ProcessedAt = DateTime.UtcNow.AddHours(-4)
+                });
 
             dbContext.Attachments.AddRange(
                 new AttachmentEntity
