@@ -52,7 +52,7 @@ public sealed class ContractorsController(ProcurementDbContext dbContext) : Cont
             .Select(attachment => new { attachment.Contractor, attachment.ProcurementId })
             .ToListAsync(cancellationToken);
 
-        List<ContractorSummaryDto> contractors = attachments
+        List<ContractorSummaryDto> contractors = [.. attachments
             .Where(attachment => !string.IsNullOrWhiteSpace(attachment.Contractor))
             .GroupBy(attachment => attachment.Contractor!.Trim(), StringComparer.OrdinalIgnoreCase)
             .Select(group => new ContractorSummaryDto
@@ -61,8 +61,7 @@ public sealed class ContractorsController(ProcurementDbContext dbContext) : Cont
                 ProcurementCount = group.Select(attachment => attachment.ProcurementId!.Value).Distinct().Count()
             })
             .OrderByDescending(contractor => contractor.ProcurementCount)
-            .ThenBy(contractor => contractor.Domain, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(contractor => contractor.Domain, StringComparer.OrdinalIgnoreCase)];
 
         return Ok(contractors);
     }
@@ -88,7 +87,7 @@ public sealed class ContractorsController(ProcurementDbContext dbContext) : Cont
             .AsNoTracking()
             .Where(attachment => attachment.Contractor != null
                                  && attachment.ProcurementId != null
-                                 && attachment.Contractor.ToLower() == normalizedDomain)
+                                 && attachment.Contractor.Equals(normalizedDomain, StringComparison.CurrentCultureIgnoreCase))
             .Select(attachment => attachment.ProcurementId!.Value)
             .Distinct()
             .ToListAsync(cancellationToken);

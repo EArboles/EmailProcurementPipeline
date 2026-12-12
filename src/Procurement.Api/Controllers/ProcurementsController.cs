@@ -120,7 +120,7 @@ public sealed class ProcurementsController(ProcurementDbContext dbContext) : Con
             .ToListAsync(cancellationToken);
 
         // Уникальные контрагенты: вложения объявления (Contractor == null) не учитываются.
-        List<ContractorDto> contractors = attachments
+        List<ContractorDto> contractors = [.. attachments
             .Where(attachment => !string.IsNullOrWhiteSpace(attachment.Contractor))
             .GroupBy(attachment => attachment.Contractor!.Trim(), StringComparer.OrdinalIgnoreCase)
             .Select(group => new ContractorDto
@@ -129,8 +129,7 @@ public sealed class ProcurementsController(ProcurementDbContext dbContext) : Con
                 FirstSubmittedAt = group.Min(attachment => attachment.SavedAt)
             })
             .OrderBy(contractor => contractor.FirstSubmittedAt)
-            .ThenBy(contractor => contractor.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(contractor => contractor.Name, StringComparer.OrdinalIgnoreCase)];
 
         return Ok(new ProcurementDetailsDto
         {

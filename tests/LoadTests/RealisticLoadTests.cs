@@ -13,8 +13,8 @@ using Procurement.Shared.Interfaces;
 using Procurement.Shared.Messages;
 using Procurement.Shared.Models;
 using Procurement.Testing;
-using Storage.Worker.Consumers;
 using Storage.Worker.Configuration;
+using Storage.Worker.Consumers;
 using Storage.Worker.Services;
 using Xunit.Abstractions;
 

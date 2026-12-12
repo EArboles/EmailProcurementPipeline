@@ -1,6 +1,5 @@
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Procurement.Data;
 using Procurement.Shared.Configuration;
 using Procurement.Shared.Interfaces;

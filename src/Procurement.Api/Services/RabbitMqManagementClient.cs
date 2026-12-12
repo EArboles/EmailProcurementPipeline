@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -78,10 +77,9 @@ public sealed class RabbitMqManagementClient(
             }
         }
 
-        return messages
+        return [.. messages
             .OrderBy(message => message.SentTime ?? DateTime.MinValue)
-            .ThenBy(message => message.MessageId, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(message => message.MessageId, StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <inheritdoc />
@@ -222,10 +220,9 @@ public sealed class RabbitMqManagementClient(
                 || string.Equals(queue.Name, filterWithSuffix, StringComparison.OrdinalIgnoreCase));
         }
 
-        return dlqQueues
+        return [.. dlqQueues
             .Select(queue => queue.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>
@@ -311,9 +308,7 @@ public sealed class RabbitMqManagementClient(
     {
         if (!root.TryGetProperty("messageType", out JsonElement messageType)
             || messageType.ValueKind != JsonValueKind.Array)
-        {
             return null;
-        }
 
         return messageType.EnumerateArray()
             .Where(item => item.ValueKind == JsonValueKind.String)
@@ -330,9 +325,7 @@ public sealed class RabbitMqManagementClient(
     {
         if (!root.TryGetProperty("headers", out JsonElement headers)
             || headers.ValueKind != JsonValueKind.Object)
-        {
             return null;
-        }
 
         return TryGetString(headers, "MT-Fault-Message");
     }
@@ -371,9 +364,7 @@ public sealed class RabbitMqManagementClient(
     {
         if (!element.TryGetProperty(propertyName, out JsonElement property)
             || property.ValueKind != JsonValueKind.String)
-        {
             return null;
-        }
 
         string? value = property.GetString();
 
