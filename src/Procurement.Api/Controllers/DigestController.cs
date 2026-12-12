@@ -11,10 +11,14 @@ namespace Procurement.Api.Controllers;
 /// Дайджест (ТЗ §3.3.2, §10): ручной запуск формирования ежедневного дайджеста.
 /// </summary>
 /// <param name="publishEndpoint">Публикация команды <see cref="DigestTriggerRequested"/> в шину.</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c>.
+/// </param>
 [ApiController]
 [Route("api/digest")]
 [Tags("Digest")]
-public sealed class DigestController(IPublishEndpoint publishEndpoint) : ControllerBase
+public sealed class DigestController(IPublishEndpoint publishEndpoint, TimeProvider timeProvider) : ControllerBase
 {
     /// <summary>
     /// Публикует команду ручного запуска дайджеста и возвращает 202 Accepted с идентификатором корреляции.
@@ -34,7 +38,7 @@ public sealed class DigestController(IPublishEndpoint publishEndpoint) : Control
         CancellationToken cancellationToken)
     {
         string correlationId = Guid.NewGuid().ToString();
-        DateTime requestedAt = DateTime.UtcNow;
+        DateTime requestedAt = timeProvider.GetUtcNow().UtcDateTime;
         DateOnly? date = request?.Date;
 
         await publishEndpoint.Publish(new DigestTriggerRequested

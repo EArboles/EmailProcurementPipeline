@@ -45,6 +45,10 @@ string connectionString = builder.Configuration.GetConnectionString("DefaultConn
 
 builder.Services.AddDbContext<ProcurementDbContext>(options => options.UseNpgsql(connectionString));
 
+// Поставщик текущего времени (UTC): используется контроллером дайджеста и DLQ-клиентом.
+// В тестах подменяется FakeTimeProvider (Microsoft.Extensions.TimeProvider.Testing).
+builder.Services.AddSingleton(TimeProvider.System);
+
 // Health-check: проверка доступности БД (AddDbContextCheck вызывает CanConnectAsync).
 builder.Services.AddHealthChecks().AddDbContextCheck<ProcurementDbContext>("database");
 

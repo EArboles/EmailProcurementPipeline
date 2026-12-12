@@ -19,11 +19,16 @@ namespace Procurement.Api.Services;
 /// <param name="httpClientFactory">Фабрика HTTP-клиентов.</param>
 /// <param name="dlqOptions">Настройки доступа к Management API.</param>
 /// <param name="rabbitOptions">Настройки подключения к RabbitMQ (учётные данные, хост).</param>
+/// <param name="timeProvider">
+/// Поставщик текущего времени (UTC). В приложении — <see cref="TimeProvider.System"/>,
+/// в тестах — <c>FakeTimeProvider</c>.
+/// </param>
 /// <param name="logger">Логгер.</param>
 public sealed class RabbitMqManagementClient(
     IHttpClientFactory httpClientFactory,
     IOptions<DlqSettings> dlqOptions,
     IOptions<RabbitMqSettings> rabbitOptions,
+    TimeProvider timeProvider,
     ILogger<RabbitMqManagementClient> logger) : IDlqClient
 {
     /// <summary>Кодировка тела сообщений при чтении из очереди.</summary>
@@ -137,7 +142,7 @@ public sealed class RabbitMqManagementClient(
                 MessageId = target.Envelope.MessageId,
                 SourceQueue = queue,
                 TargetExchange = string.IsNullOrWhiteSpace(targetExchange) ? originalQueue : targetExchange,
-                RequeuedAt = DateTime.UtcNow
+                RequeuedAt = timeProvider.GetUtcNow().UtcDateTime
             };
         }
 
